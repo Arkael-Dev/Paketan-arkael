@@ -1192,3 +1192,22 @@ html[data-theme="light"] .brand-name,html[data-theme="light"] .topnav a:hover{co
 html[data-theme="light"] .pkg-price{color:#0369a1}
 html[data-theme="light"] .card,html[data-theme="light"] .pkg-card,html[data-theme="light"] .history-row{background:var(--card)}
 @media (max-width:640px){.topnav{display:none}.history-row{align-items:flex-start}.poin-head{gap:16px}}
+/* Kontras tema terang */
+html[data-theme="light"] h1,html[data-theme="light"] h2,html[data-theme="light"] h3,html[data-theme="light"] .hero-title,html[data-theme="light"] .section-title,html[data-theme="light"] .pkg-name,html[data-theme="light"] .brand-name{color:#0f1e33}
+html[data-theme="light"] .pkg-card:nth-child(6n+3) .pkg-price{color:#a21caf}
+html[data-theme="light"] .pkg-card:nth-child(6n+4) .pkg-price{color:#047857}
+html[data-theme="light"] .pkg-card:nth-child(6n+5) .pkg-price{color:#b45309}
+html[data-theme="light"] .pkg-card:nth-child(6n+6) .pkg-price{color:#be123c}
+html[data-theme="light"] .badge,html[data-theme="light"] .pkg-badge{background:#e0e7ff;color:#3730a3}
+html[data-theme="light"] .tab,html[data-theme="light"] .chip{color:#334e6e;background:#fff}
+html[data-theme="light"] .tab.active,html[data-theme="light"] .chip.active{color:#fff}
+html[data-theme="light"] input::placeholder{color:#7a90ad}
+html[data-theme="light"] .alert.error{color:#b91c1c}
+html[data-theme="light"] .alert.success{color:#047857}
+html[data-theme="light"] .status-chip{color:#0369a1}
+html[data-theme="light"] .status-chip.is-success{color:#047857}
+html[data-theme="light"] .status-chip.is-failed{color:#b91c1c}
+html[data-theme="light"] .status-chip.is-pending{color:#b45309}
+html[data-theme="light"] .daily-day.checked{color:#047857}
+html[data-theme="light"] .online-pill{color:#047857}
+html[data-theme="light"] .hero-badge{color:#0369a1}
