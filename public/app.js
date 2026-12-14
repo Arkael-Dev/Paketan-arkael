@@ -36,6 +36,10 @@ function showAlert(message, type) {
   el.textContent = message;
   el.className = 'alert' + (type ? ' ' + type : '');
   el.classList.remove('hidden');
+  /* picu ulang animasi meluncur masuk */
+  el.classList.remove('alert-in');
+  void el.offsetWidth;
+  el.classList.add('alert-in');
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -71,9 +75,11 @@ function setBusy(button, busy, busyText) {
     button.dataset.originalText = button.textContent;
     button.textContent = busyText || 'Memproses...';
     button.disabled = true;
+    button.classList.add('is-busy');
   } else {
     button.textContent = button.dataset.originalText || button.textContent;
     button.disabled = false;
+    button.classList.remove('is-busy');
   }
 }
 
@@ -169,11 +175,14 @@ function renderMe() {
     return;
   }
   let html = '<div class="muted small">Paket aktif</div><ul>';
+  let liIndex = 0;
   for (const pkg of packages) {
-    html += '<li>' + esc(pkg.name) + (pkg.expires ? ' — sampai ' + esc(pkg.expires) : '') + '</li>';
+    html += '<li style="--i:' + Math.min(liIndex++, 11) + '">' + esc(pkg.name) +
+      (pkg.expires ? ' — sampai ' + esc(pkg.expires) : '') + '</li>';
   }
   for (const ben of benefits) {
-    html += '<li>' + esc(ben.label) + (ben.amount ? ': ' + esc(ben.amount) : '') +
+    html += '<li style="--i:' + Math.min(liIndex++, 11) + '">' + esc(ben.label) +
+      (ben.amount ? ': ' + esc(ben.amount) : '') +
       (ben.expires ? ' — sampai ' + esc(ben.expires) : '') + '</li>';
   }
   html += '</ul>';
@@ -200,12 +209,13 @@ $('btn-refresh').addEventListener('click', async () => {
 
 /* ---------------- katalog ---------------- */
 
-function pkgCard(pkg) {
+function pkgCard(pkg, index) {
   const meta = [];
   if (pkg.validity) meta.push('Masa berlaku ' + esc(pkg.validity));
   if (pkg.quota) meta.push(esc(pkg.quota));
   return (
-    '<button class="pkg-card" type="button" data-code="' + esc(pkg.code) + '">' +
+    '<button class="pkg-card" type="button" style="--i:' + Math.min(index || 0, 11) +
+    '" data-code="' + esc(pkg.code) + '">' +
     '<div class="pkg-name">' + esc(pkg.name) + '</div>' +
     '<div class="pkg-price">' + formatRp(pkg.price) + '</div>' +
     (meta.length ? '<div class="pkg-meta">' + meta.join('<br>') + '</div>' : '') +
@@ -216,14 +226,35 @@ function pkgCard(pkg) {
 
 function renderGrid(el, packages) {
   el.innerHTML = packages.length
-    ? packages.map(pkgCard).join('')
+    ? packages.map((pkg, i) => pkgCard(pkg, i)).join('')
     : '<p class="muted">Tidak ada paket di bagian ini.</p>';
   el.querySelectorAll('.pkg-card').forEach((card) => {
     card.addEventListener('click', () => openDetail(card.dataset.code));
   });
 }
 
+/* Skeleton shimmer saat daftar paket dimuat */
+function skeletonGrid(el, count) {
+  if (!el) return;
+  let html = '';
+  for (let i = 0; i < (count || 6); i += 1) {
+    html +=
+      '<div class="skeleton-card" aria-hidden="true">' +
+      '<div class="sk-line w80"></div><div class="sk-line w60"></div>' +
+      '<div class="sk-line w40"></div></div>';
+  }
+  el.innerHTML = html;
+}
+
+const DETAIL_LOADING =
+  '<div class="sk-detail" aria-hidden="true">' +
+  '<div class="sk-line w80"></div><div class="sk-line w40"></div>' +
+  '<div class="sk-line"></div><div class="sk-line w60"></div></div>' +
+  '<p class="muted">Memuat detail paket...</p>';
+
 async function loadCatalog() {
+  skeletonGrid($('grid-unlimited'), 6);
+  skeletonGrid($('grid-hot'), 4);
   state.catalog = await api('/api/catalog');
   renderGrid($('grid-unlimited'), state.catalog.unlimited || []);
   renderGrid($('grid-hot'), state.catalog.hot || []);
@@ -235,9 +266,10 @@ function renderCategories() {
   const categories = state.catalog.categories || [];
   wrap.innerHTML = categories
     .map(
-      (cat) =>
+      (cat, i) =>
         '<button class="chip' + (state.category === cat.name ? ' active' : '') +
-        '" type="button" data-category="' + esc(cat.name) + '">' +
+        '" type="button" style="--i:' + Math.min(i, 11) +
+        '" data-category="' + esc(cat.name) + '">' +
         esc(cat.name) + ' (' + cat.count + ')</button>',
     )
     .join('');
@@ -255,9 +287,10 @@ function renderSubcategories() {
   const subs = cat ? cat.subcategories : [];
   wrap.innerHTML = subs
     .map(
-      (sub) =>
+      (sub, i) =>
         '<button class="chip' + (state.subcategory === sub.name ? ' active' : '') +
-        '" type="button" data-subcategory="' + esc(sub.name) + '">' +
+        '" type="button" style="--i:' + Math.min(i, 11) +
+        '" data-subcategory="' + esc(sub.name) + '">' +
         esc(sub.name || 'Umum') + ' (' + sub.count + ')</button>',
     )
     .join('');
@@ -280,7 +313,10 @@ function selectCategory(name) {
 }
 
 async function loadCategoryItems(reset) {
-  if (reset) state.categoryPage = 0;
+  if (reset) {
+    state.categoryPage = 0;
+    skeletonGrid($('grid-category'), 6);
+  }
   const params = new URLSearchParams({
     category: state.category || '',
     page: String(state.categoryPage),
@@ -305,6 +341,8 @@ async function loadCategoryItems(reset) {
       state.categoryPage + 1 >= state.categoryPages,
     );
   } catch (err) {
+    const grid = $('grid-category');
+    if (grid.querySelector('.skeleton-card')) grid.innerHTML = '';
     showAlert(err.message, 'error');
   }
 }
@@ -315,7 +353,10 @@ $('btn-more-category').addEventListener('click', () => {
 });
 
 async function loadSearch(reset) {
-  if (reset) state.searchPage = 0;
+  if (reset) {
+    state.searchPage = 0;
+    skeletonGrid($('grid-search'), 6);
+  }
   const params = new URLSearchParams({
     q: state.searchQuery,
     page: String(state.searchPage),
@@ -344,6 +385,8 @@ $('form-search').addEventListener('submit', async (event) => {
   try {
     await loadSearch(true);
   } catch (err) {
+    const grid = $('grid-search');
+    if (grid.querySelector('.skeleton-card')) grid.innerHTML = '';
     showAlert(err.message, 'error');
   }
 });
@@ -359,26 +402,64 @@ $('btn-more-search').addEventListener('click', async () => {
 
 /* ---------------- tab ---------------- */
 
+/* Indikator pill ungu bergeser mengikuti tab aktif */
+function moveTabIndicator() {
+  const indicator = $('tab-indicator');
+  const active = document.querySelector('.tab.active');
+  if (!indicator || !active || $('view-app').classList.contains('hidden')) return;
+  indicator.style.width = active.offsetWidth + 'px';
+  indicator.style.height = active.offsetHeight + 'px';
+  indicator.style.transform =
+    'translate(' + active.offsetLeft + 'px,' + (active.offsetTop - 4) + 'px)';
+  indicator.style.opacity = '1';
+}
+
 document.querySelectorAll('.tab').forEach((tab) => {
   tab.addEventListener('click', () => {
     document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
     tab.classList.add('active');
+    moveTabIndicator();
+    tab.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
     ['unlimited', 'hot', 'categories', 'search', 'admin'].forEach((name) => {
-      $('panel-' + name).classList.toggle('hidden', name !== tab.dataset.tab);
+      const panel = $('panel-' + name);
+      const show = name === tab.dataset.tab;
+      panel.classList.toggle('hidden', !show);
+      if (show) {
+        panel.classList.remove('panel-enter');
+        void panel.offsetWidth;
+        panel.classList.add('panel-enter');
+      }
     });
   });
 });
 
+window.addEventListener('resize', moveTabIndicator);
+
 /* ---------------- detail & beli ---------------- */
 
 function openModal(html) {
-  $('modal-body').innerHTML = html;
-  $('modal').classList.remove('hidden');
+  const modal = $('modal');
+  const wasHidden = modal.classList.contains('hidden');
+  const body = $('modal-body');
+  body.innerHTML = html;
+  modal.classList.remove('hidden');
+  if (wasHidden) {
+    /* modal masuk: latar blur memudar, kartu slide+fade */
+    modal.classList.remove('modal-open');
+    void modal.offsetWidth;
+    modal.classList.add('modal-open');
+  } else {
+    /* ganti isi modal (detail/konfirmasi/error/sukses): fade halus */
+    body.classList.remove('modal-body-swap');
+    void body.offsetWidth;
+    body.classList.add('modal-body-swap');
+  }
 }
 
 function closeModal() {
   stopQrisPolling();
   $('modal').classList.add('hidden');
+  $('modal').classList.remove('modal-open');
   $('modal-body').innerHTML = '';
   state.detail = null;
 }
@@ -387,7 +468,7 @@ $('modal-close').addEventListener('click', closeModal);
 $('modal-backdrop').addEventListener('click', closeModal);
 
 async function openDetail(code) {
-  openModal('<p class="muted">Memuat detail paket...</p>');
+  openModal(DETAIL_LOADING);
   try {
     const data = await api('/api/package/' + encodeURIComponent(code));
     renderDetail(data.package, data.balance);
@@ -400,7 +481,7 @@ $('form-admin-sku').addEventListener('submit', async (event) => {
   event.preventDefault();
   const code = $('input-admin-sku').value.trim();
   if (!code) return;
-  openModal('<p class="muted">Memuat detail paket...</p>');
+  openModal(DETAIL_LOADING);
   try {
     const data = await api('/api/admin/sku', { method: 'POST', body: { code } });
     renderDetail(data.package, data.balance);
@@ -478,6 +559,9 @@ function confirmPulsa() {
     try {
       const data = await api('/api/buy/pulsa', { method: 'POST', body: { code: pkg.code } });
       openModal(
+        '<div class="success-check" aria-hidden="true">' +
+        '<svg viewBox="0 0 52 52"><circle class="check-circle" cx="26" cy="26" r="24"></circle>' +
+        '<path class="check-mark" d="M14 27l8 8 16-17"></path></svg></div>' +
         '<h2 id="modal-title">Pembelian Berhasil</h2>' +
         '<p>' + esc(data.message || 'Paket berhasil dibeli.') + '</p>' +
         '<button class="btn btn-primary btn-block" type="button" id="btn-done">Selesai</button>',
@@ -565,6 +649,7 @@ function renderQris(order, pkg) {
       }
       if (data.status === 'paid') {
         stopQrisPolling();
+        el.classList.add('qr-done');
         el.textContent = 'Pembayaran berhasil. Paket sedang diaktifkan.';
         showAlert('Pembayaran QRIS berhasil. Paket ' + pkg.name + ' sedang diaktifkan.', 'success');
         loadMe().catch(() => {});
@@ -585,10 +670,16 @@ function renderQris(order, pkg) {
 async function enterApp() {
   await loadMe();
   $('view-login').classList.add('hidden');
-  $('view-app').classList.remove('hidden');
+  const viewApp = $('view-app');
+  viewApp.classList.remove('hidden');
+  viewApp.classList.remove('view-enter');
+  void viewApp.offsetWidth;
+  viewApp.classList.add('view-enter');
   $('btn-logout').classList.remove('hidden');
   hideAlert();
+  moveTabIndicator();
   await loadCatalog();
+  moveTabIndicator();
 }
 
 (async function init() {

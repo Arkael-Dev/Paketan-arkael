@@ -9,6 +9,11 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<div class="ambient" aria-hidden="true">
+  <span class="orb orb-1"></span>
+  <span class="orb orb-2"></span>
+  <span class="orb orb-3"></span>
+</div>
 <header class="topbar">
   <div class="brand">
     <span class="brand-mark" aria-hidden="true">A</span>
@@ -22,6 +27,11 @@
 
   <!-- Login -->
   <section id="view-login" class="card login-card">
+    <div class="login-hero">
+      <span class="login-mark" aria-hidden="true">A</span>
+      <div class="login-name">Arkael <strong>Paket</strong></div>
+      <div class="login-tagline muted">Paket Smartfren, beli cepat pakai QRIS</div>
+    </div>
     <h1>Masuk dengan Nomor Smartfren</h1>
     <p class="muted">Masukkan nomor Smartfren kamu, kami kirim kode OTP lewat SMS. Setelah masuk kamu bisa cek pulsa, masa aktif, dan beli paket.</p>
     <form id="form-otp" autocomplete="off">
@@ -65,7 +75,8 @@
       <button id="btn-refresh" class="btn btn-ghost" type="button">Perbarui</button>
     </div>
 
-    <nav class="tabs" aria-label="Katalog paket">
+    <nav class="tabs" id="tabs" aria-label="Katalog paket">
+      <span class="tab-indicator" id="tab-indicator" aria-hidden="true"></span>
       <button class="tab active" data-tab="unlimited" type="button">Perpanjang Masa Aktif</button>
       <button class="tab" data-tab="hot" type="button">Hot SKU</button>
       <button class="tab" data-tab="categories" type="button">Semua Kategori</button>
