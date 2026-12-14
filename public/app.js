@@ -691,16 +691,16 @@ function adminFeeIntroHtml(pkg) {
   return (
     '<div class="admin-fee-box">' +
     '<h3>Paket Khusus Admin</h3>' +
-    '<p>Paket ini hanya bisa dibeli setelah membayar biaya admin <strong>' +
+    '<p><strong>Admin tidak memotong pulsa kalian.</strong> Biaya admin <strong>' +
     formatRp(fee) +
-    '</strong> ke QRIS admin dan disetujui admin. Harga paket ' +
+    '</strong> dibayar ke QRIS admin sebagai biaya jasa membuka akses paket ini. Harga paket ' +
     formatRp(pkg.price) +
-    ' tetap dipotong dari pulsa nomor kamu sendiri.</p>' +
+    ' dipotong dari pulsa nomor kamu sendiri saat kamu mengaktifkan paket, bukan oleh admin. Pastikan pulsa kamu cukup sebelum aktivasi. Persetujuan hanya sekali pakai.</p>' +
     '<ol class="admin-fee-steps">' +
     '<li>Tekan tombol di bawah, lalu bayar biaya admin ke QRIS yang tampil.</li>' +
     '<li>Kirim screenshot bukti pembayaran beserta kode order sebagai caption ke bot Telegram ' +
     '<a href="https://t.me/unlimitedpaket_bot" target="_blank" rel="noopener">@unlimitedpaket_bot</a>.</li>' +
-    '<li>Setelah admin menyetujui, tombol Bayar Potong Pulsa aktif di sini.</li>' +
+    '<li>Setelah admin menyetujui, tombol potong pulsa aktif di sini dan di bot Telegram. Kamu yang menekan tombolnya, pulsa kamu yang terpotong untuk harga paket.</li>' +
     '</ol>' +
     '<div class="admin-fee-error hidden" role="alert"></div>' +
     '<button id="btn-admin-fee" class="btn btn-primary btn-block" type="button">Bayar Biaya Admin ' +
