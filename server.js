@@ -9,9 +9,15 @@
  * katalog di catalog.js + skus.json.
  *
  * Aturan admin (owner): admin dikenali dari env ADMIN_MDN.
- * Hanya admin yang boleh potong pulsa, input kode SKU manual, dan
- * melihat/membeli SKU di ADMIN_ONLY_SKUS. Penegakan di server;
- * frontend hanya menyembunyikan menu.
+ * Hanya admin yang boleh potong pulsa bebas dan input kode SKU manual.
+ * SKU di ADMIN_ONLY_SKUS terlihat oleh semua dengan label Khusus Admin,
+ * tetapi pembeliannya terkunci: pengguna non-admin harus membayar biaya
+ * admin (env ADMIN_FEE, default Rp5.000) ke QRIS merchant owner, mengirim
+ * screenshot bukti + kode order ke bot Telegram @unlimitedpaket_bot, dan
+ * disetujui owner di bot. Setelah disetujui, pengguna boleh beli paket
+ * itu satu kali dengan potong pulsa dari nomornya sendiri. Order biaya
+ * admin disimpan bersama bot lewat orders.js (env ORDERS_FILE).
+ * Penegakan di server; frontend hanya menampilkan alurnya.
  */
 
 const http = require('node:http');
@@ -21,9 +27,17 @@ const path = require('node:path');
 
 const defaultSmartfren = require('./smartfren');
 const catalog = require('./catalog');
+const { createOrdersStore } = require('./orders');
 
-/** SKU yang hanya boleh dilihat & dibeli admin. Tambah di sini bila perlu. */
+/** SKU khusus admin: terlihat semua, beli terkunci biaya admin. */
 const ADMIN_ONLY_SKUS = ['UNL40K28D5G_CLM'];
+
+/** Biaya admin default untuk paket khusus admin (env ADMIN_FEE). */
+const DEFAULT_ADMIN_FEE = 5000;
+
+/** Bot Telegram tempat pengguna mengirim screenshot bukti biaya admin. */
+const BOT_USERNAME = '@unlimitedpaket_bot';
+const BOT_URL = 'https://t.me/unlimitedpaket_bot';
 
 const COOKIE_NAME = 'arkael_paket_session';
 const COOKIE_MAX_AGE = 7 * 24 * 60 * 60; // 7 hari
@@ -39,6 +53,8 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
   '.ico': 'image/x-icon',
   '.json': 'application/json; charset=utf-8',
   '.txt': 'text/plain; charset=utf-8',
@@ -126,7 +142,8 @@ function isAdminMdn(mdn, adminMdn, smartfren) {
   return smartfren.normalizeMdn(mdn) === smartfren.normalizeMdn(adminMdn);
 }
 
-function publicSku(sku) {
+function publicSku(sku, adminFee) {
+  const adminOnly = isAdminOnlyCode(sku.code);
   return {
     code: sku.code,
     name: sku.name,
@@ -137,14 +154,22 @@ function publicSku(sku) {
     quota: sku.quota || '',
     hotRank: Number(sku.hotRank) || 0,
     canPayPulsa: catalog.canPayPulsa(sku),
-    adminOnly: isAdminOnlyCode(sku.code),
+    adminOnly,
+    adminFee: adminOnly
+      ? Number(adminFee) > 0
+        ? Number(adminFee)
+        : DEFAULT_ADMIN_FEE
+      : null,
   };
 }
 
-/** Paket yang boleh dilihat pengguna ini (SKU admin-only disembunyikan). */
-function visibleSkus(isAdmin) {
-  const all = catalog.all();
-  return isAdmin ? all : all.filter((sku) => !isAdminOnlyCode(sku.code));
+/**
+ * Semua paket yang bisa dibeli terlihat oleh semua (tamu + pengguna),
+ * termasuk SKU khusus admin yang berlabel adminOnly + info biaya admin.
+ * Yang terkunci adalah pembeliannya, bukan visibilitasnya.
+ */
+function visibleSkus() {
+  return catalog.all();
 }
 
 function hotFrom(visible) {
@@ -197,6 +222,18 @@ function searchVisible(visible, keyword) {
 function createServer(options = {}) {
   const smartfren = options.smartfren || defaultSmartfren;
   const adminMdn = options.adminMdn !== undefined ? options.adminMdn : process.env.ADMIN_MDN || '';
+  const adminFee =
+    Number(options.adminFee ?? process.env.ADMIN_FEE) > 0
+      ? Number(options.adminFee ?? process.env.ADMIN_FEE)
+      : DEFAULT_ADMIN_FEE;
+  const orders = options.orders || createOrdersStore({ file: options.ordersFile });
+  const rawQrisImage =
+    options.qrisAdminImage ||
+    process.env.QRIS_ADMIN_IMAGE ||
+    path.join(__dirname, 'data', 'qris-admin.png');
+  const qrisAdminImagePath = path.isAbsolute(rawQrisImage)
+    ? rawQrisImage
+    : path.join(__dirname, rawQrisImage);
   let sessionSecret = options.sessionSecret || process.env.SESSION_SECRET || '';
   if (!sessionSecret) {
     sessionSecret = crypto.randomBytes(32).toString('hex');
@@ -302,14 +339,14 @@ function createServer(options = {}) {
   }
 
   /**
-   * Selesaikan paket yang akan ditampilkan/dibeli.
-   * - SKU admin-only untuk non-admin: null (diperlakukan 404, tidak bocor).
-   * - Kode di luar katalog hanya boleh lewat jalur manual admin.
+   * Selesaikan paket katalog yang akan ditampilkan. SKU khusus admin
+   * sekarang terlihat oleh semua; pembelian tetap terkunci biaya admin
+   * (ditegakkan di handler beli). Kode di luar katalog hanya boleh lewat
+   * jalur manual admin.
    */
-  function resolveCatalogSku(code, isAdmin) {
+  function resolveCatalogSku(code) {
     const sku = catalog.byCode(code);
     if (!sku || !catalog.isBuyable(sku)) return null;
-    if (isAdminOnlyCode(sku.code) && !isAdmin) return null;
     return sku;
   }
 
@@ -325,7 +362,7 @@ function createServer(options = {}) {
     if (!live && !catalogSku) {
       throw Object.assign(new Error(`Paket dengan kode ${code} tidak ditemukan.`), { status: 404 });
     }
-    const base = catalogSku ? publicSku(catalogSku) : null;
+    const base = catalogSku ? publicSku(catalogSku, adminFee) : null;
     const price = live ? Number(live.price) || 0 : base.price;
     return {
       code: (live && live.code) || (base && base.code) || code,
@@ -359,6 +396,7 @@ function createServer(options = {}) {
       recurring: Boolean(live && live.recurring),
       canPayPulsa: base ? base.canPayPulsa : true,
       adminOnly: isAdminOnlyCode(code),
+      adminFee: isAdminOnlyCode(code) ? adminFee : null,
       productType: (live && live.productType) || 'PACKAGE',
     };
   }
@@ -462,11 +500,12 @@ function createServer(options = {}) {
   }
 
   async function handleCatalog(req, res, url) {
-    // Katalog boleh dilihat tanpa login; yang login sebagai admin
-    // melihat SKU admin-only. Non-admin/tamu tidak pernah melihatnya.
+    // Katalog boleh dilihat tanpa login. SKU khusus admin terlihat oleh
+    // semua dengan label adminOnly + info biaya admin; pembeliannya yang
+    // terkunci (lihat handler beli dan order biaya admin).
     const auth = await requireAuth(req).catch(() => null);
     const isAdmin = Boolean(auth && auth.isAdmin);
-    const visible = visibleSkus(isAdmin);
+    const visible = visibleSkus();
 
     const q = url.searchParams.get('q') || '';
     const category = url.searchParams.get('category') || '';
@@ -491,11 +530,12 @@ function createServer(options = {}) {
       {
         ok: true,
         isAdmin,
+        adminFee,
         total: visible.length,
-        hot: hotFrom(visible).map(publicSku),
-        unlimited: unlimitedFrom(visible).map(publicSku),
+        hot: hotFrom(visible).map((sku) => publicSku(sku, adminFee)),
+        unlimited: unlimitedFrom(visible).map((sku) => publicSku(sku, adminFee)),
         categories: categoriesFrom(visible),
-        items: paged.items.map(publicSku),
+        items: paged.items.map((sku) => publicSku(sku, adminFee)),
         page: paged.page,
         pages: paged.pages,
         itemsTotal: paged.total,
@@ -507,7 +547,7 @@ function createServer(options = {}) {
   async function handlePackageDetail(req, res, code) {
     const auth = await requireAuth(req);
     if (!auth) return sendError(res, 401, 'Masuk dulu dengan OTP untuk melihat detail paket.');
-    const sku = resolveCatalogSku(code, auth.isAdmin);
+    const sku = resolveCatalogSku(code);
     if (!sku) return sendError(res, 404, 'Paket tidak ditemukan.');
     const detail = await packageDetail(auth, sku.code, sku);
     let balance = null;
@@ -545,33 +585,56 @@ function createServer(options = {}) {
   }
 
   /**
-   * Siapkan pembelian: tentukan SKU yang sah untuk pengguna ini.
-   * Non-admin hanya boleh membeli dari katalog yang terlihat;
-   * admin boleh juga kode manual di luar katalog.
+   * Siapkan pembelian: tentukan SKU katalog yang sah. Kode di luar
+   * katalog hanya boleh untuk admin (jalur manual). Pembelian SKU khusus
+   * admin oleh non-admin digating order biaya admin di handler beli.
    */
   function resolveBuyTarget(code, isAdmin) {
     const sku = catalog.byCode(code);
-    if (sku && isAdminOnlyCode(sku.code) && !isAdmin) return { errorStatus: 404 };
     if (sku && catalog.isBuyable(sku)) return { catalogSku: sku, code: sku.code };
     if (isAdmin && code) return { catalogSku: null, code };
     return { errorStatus: 404 };
   }
 
+  function adminFeeRequiredMessage() {
+    return (
+      `Paket ini khusus admin. Untuk membeli, bayar biaya admin ` +
+      `${smartfren.formatRp(adminFee)} ke QRIS admin di detail paket, kirim ` +
+      `screenshot bukti + kode order ke bot Telegram ${BOT_USERNAME}, lalu ` +
+      `tunggu persetujuan admin. Setelah disetujui kamu bisa bayar potong ` +
+      `pulsa dari nomor kamu sendiri.`
+    );
+  }
+
   async function handleBuyPulsa(req, res) {
     const auth = await requireAuth(req);
     if (!auth) return sendError(res, 401, 'Masuk dulu dengan OTP.');
-    if (!auth.isAdmin) {
-      return sendError(
-        res,
-        403,
-        'Bayar potong pulsa hanya untuk admin. Silakan bayar pakai QRIS.',
-      );
-    }
     const body = await readJsonBody(req);
     const code = String(body.code || '').trim();
     if (!code) return sendError(res, 400, 'Kode paket kosong.');
     const target = resolveBuyTarget(code, auth.isAdmin);
     if (target.errorStatus) return sendError(res, target.errorStatus, 'Paket tidak ditemukan.');
+
+    // Non-admin: potong pulsa hanya untuk paket khusus admin yang biaya
+    // adminnya sudah disetujui (order approved, satu kali pakai). Paket
+    // reguler tetap khusus admin seperti sebelumnya.
+    let approvedOrder = null;
+    if (!auth.isAdmin) {
+      if (!isAdminOnlyCode(target.code)) {
+        return sendError(
+          res,
+          403,
+          'Bayar potong pulsa hanya untuk admin. Silakan bayar pakai QRIS.',
+        );
+      }
+      approvedOrder = orders.findApprovedUnused(
+        smartfren.normalizeMdn(auth.session.mdn),
+        target.code,
+      );
+      if (!approvedOrder) {
+        return sendError(res, 403, adminFeeRequiredMessage());
+      }
+    }
 
     const lockKey = smartfren.normalizeMdn(auth.session.mdn);
     if (buyLocks.has(lockKey)) {
@@ -603,6 +666,13 @@ function createServer(options = {}) {
       if (!result.success) {
         return sendError(res, 502, result.message || 'Pembelian tidak berhasil.');
       }
+      if (approvedOrder) {
+        // Biaya admin satu kali pakai: order ditandai used hanya setelah
+        // pembelian benar-benar berhasil, supaya gagal di server Smartfren
+        // tidak menghanguskan persetujuan pengguna.
+        orders.markUsed(approvedOrder.id);
+        console.log(`[admin-fee] order=${approvedOrder.id} code=${detail.code} used`);
+      }
       sendJson(
         res,
         200,
@@ -626,6 +696,11 @@ function createServer(options = {}) {
     if (!code) return sendError(res, 400, 'Kode paket kosong.');
     const target = resolveBuyTarget(code, auth.isAdmin);
     if (target.errorStatus) return sendError(res, target.errorStatus, 'Paket tidak ditemukan.');
+    if (!auth.isAdmin && isAdminOnlyCode(target.code)) {
+      // Paket khusus admin tidak boleh dibypass lewat QRIS Smartfren:
+      // jalurnya biaya admin + persetujuan + potong pulsa.
+      return sendError(res, 403, adminFeeRequiredMessage());
+    }
 
     const lockKey = smartfren.normalizeMdn(auth.session.mdn);
     if (buyLocks.has(lockKey)) {
@@ -677,6 +752,94 @@ function createServer(options = {}) {
     }
     const status = await smartfren.getPaymentStatus(auth.session.sessionId, reference);
     sendJson(res, 200, { ok: true, status }, authHeaders(auth));
+  }
+
+  /* -------- biaya admin paket khusus admin -------- */
+
+  function adminFeeOrderView(order) {
+    return {
+      ok: true,
+      orderId: order.id,
+      sku: order.sku,
+      fee: order.fee,
+      status: order.status,
+      qrisImageUrl: '/qris-admin.png',
+      botUsername: BOT_USERNAME,
+      botUrl: BOT_URL,
+      createdAt: order.createdAt,
+      expiresAt: order.expiresAt,
+    };
+  }
+
+  /**
+   * Buat (atau ambil yang masih aktif) order biaya admin untuk paket
+   * khusus admin. Satu order aktif per nomor + SKU, tidak ada duplikat.
+   */
+  async function handleAdminFeeOrderCreate(req, res) {
+    const auth = await requireAuth(req);
+    if (!auth) return sendError(res, 401, 'Masuk dulu dengan OTP.');
+    if (auth.isAdmin) {
+      return sendError(res, 400, 'Admin tidak perlu membayar biaya admin.');
+    }
+    const body = await readJsonBody(req);
+    const code = String(body.code || '').trim();
+    if (!code) return sendError(res, 400, 'Kode paket kosong.');
+    const sku = catalog.byCode(code);
+    if (!sku || !catalog.isBuyable(sku)) {
+      return sendError(res, 404, 'Paket tidak ditemukan.');
+    }
+    if (!isAdminOnlyCode(sku.code)) {
+      return sendError(res, 400, 'Biaya admin hanya untuk paket khusus admin.');
+    }
+    const mdn = smartfren.normalizeMdn(auth.session.mdn);
+    const existing = orders.findActive(mdn, sku.code);
+    const order = existing || orders.create({ mdn, sku: sku.code, fee: adminFee });
+    if (!existing) {
+      console.log(`[admin-fee] order=${order.id} code=${sku.code} dibuat`);
+    }
+    sendJson(res, 200, adminFeeOrderView(order), authHeaders(auth));
+  }
+
+  /** Status order biaya admin, hanya untuk pemilik nomor sesi ini. */
+  async function handleAdminFeeOrderGet(req, res, id) {
+    const auth = await requireAuth(req);
+    if (!auth) return sendError(res, 401, 'Masuk dulu dengan OTP.');
+    const order = orders.get(id);
+    const mdn = smartfren.normalizeMdn(auth.session.mdn);
+    if (!order || smartfren.normalizeMdn(order.mdn) !== mdn) {
+      return sendError(res, 404, 'Order tidak ditemukan.');
+    }
+    sendJson(res, 200, adminFeeOrderView(order), authHeaders(auth));
+  }
+
+  /**
+   * Gambar QRIS merchant owner untuk biaya admin. File ditaruh manual di
+   * VPS (env QRIS_ADMIN_IMAGE, default data/qris-admin.png) dan tidak
+   * masuk repo. Path tetap dari konfigurasi server, bukan dari request.
+   */
+  function handleQrisAdminImage(req, res) {
+    const ext = path.extname(qrisAdminImagePath).toLowerCase();
+    if (!['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) {
+      return sendError(res, 404, 'Gambar QRIS biaya admin belum dipasang di server. Hubungi admin.');
+    }
+    fs.readFile(qrisAdminImagePath, (err, data) => {
+      if (err) {
+        return sendError(
+          res,
+          404,
+          'Gambar QRIS biaya admin belum dipasang di server. Hubungi admin.',
+        );
+      }
+      res.writeHead(200, {
+        'Content-Type': MIME[ext] || 'application/octet-stream',
+        'Content-Length': data.length,
+        'Cache-Control': 'no-cache',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'no-referrer',
+      });
+      res.end(req.method === 'HEAD' ? undefined : data);
+    });
   }
 
   /* -------- static -------- */
@@ -734,6 +897,16 @@ function createServer(options = {}) {
       if (pathname === '/api/buy/qris/status' && req.method === 'GET') {
         return await handleQrisStatus(req, res, url);
       }
+      if (pathname === '/api/admin-fee/order' && req.method === 'POST') {
+        return await handleAdminFeeOrderCreate(req, res);
+      }
+      if (pathname.startsWith('/api/admin-fee/order/') && req.method === 'GET') {
+        const id = decodeURIComponent(pathname.slice('/api/admin-fee/order/'.length));
+        return await handleAdminFeeOrderGet(req, res, id);
+      }
+      if (pathname === '/qris-admin.png' && (req.method === 'GET' || req.method === 'HEAD')) {
+        return handleQrisAdminImage(req, res);
+      }
       if (pathname.startsWith('/api/')) return sendError(res, 404, 'Endpoint tidak ditemukan.');
       if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(req, res, url);
       return sendError(res, 405, 'Metode tidak diizinkan.');
@@ -763,5 +936,7 @@ module.exports = {
   isAdminOnlyCode,
   visibleSkus,
   ADMIN_ONLY_SKUS,
+  DEFAULT_ADMIN_FEE,
+  BOT_USERNAME,
   COOKIE_NAME,
 };

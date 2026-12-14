@@ -3,12 +3,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
 const realSmartfren = require('../smartfren');
 const { createServer, encryptSession, decryptSession, ADMIN_ONLY_SKUS } = require('../server');
+const { createOrdersStore } = require('../orders');
 
 const ADMIN_MDN = '088800000001';
 const USER_MDN = '088800000002';
+const USER2_MDN = '088800000003';
 const SECRET = 'kunci-tes-bukan-secret-asli';
 const ADMIN_SKU = ADMIN_ONLY_SKUS[0];
 
@@ -86,11 +91,20 @@ function stubSmartfren() {
   };
 }
 
+function tempDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arkael-paket-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
 async function startServer(t, options = {}) {
+  const dir = tempDir(t);
   const server = createServer({
     smartfren: stubSmartfren(),
     sessionSecret: SECRET,
     adminMdn: ADMIN_MDN,
+    ordersFile: path.join(dir, 'orders.json'),
+    qrisAdminImage: path.join(dir, 'qris-admin.png'),
     ...options,
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -172,22 +186,28 @@ test('static menolak path traversal', async (t) => {
   assert.equal(status, 404);
 });
 
-test('katalog tamu: hot 8, unlimited terurut, SKU admin tersembunyi', async (t) => {
+test('katalog tamu: hot 8, unlimited terurut, SKU admin terlihat berlabel', async (t) => {
   const base = await startServer(t);
   const { status, data } = await api(base, '/api/catalog');
   assert.equal(status, 200);
   assert.equal(data.isAdmin, false);
+  assert.equal(data.adminFee, 5000);
   assert.equal(data.hot.length, 8);
   assert.deepEqual(data.hot.map((p) => p.hotRank), [1, 2, 3, 4, 5, 6, 7, 8]);
   assert.ok(data.unlimited.length >= 20);
   const prices = data.unlimited.map((p) => p.price);
   assert.deepEqual(prices, [...prices].sort((a, b) => a - b));
-  assert.ok(!data.unlimited.some((p) => p.code === ADMIN_SKU));
-  assert.ok(!data.items.some((p) => p.code === ADMIN_SKU));
-  assert.ok(!data.categories.some((c) => c.name === 'Package Detail'));
+  // SKU khusus admin sekarang terlihat semua, dengan info biaya admin.
+  const adminSku = data.unlimited.find((p) => p.code === ADMIN_SKU);
+  assert.ok(adminSku, 'SKU khusus admin harus terlihat di katalog tamu');
+  assert.equal(adminSku.adminOnly, true);
+  assert.equal(adminSku.adminFee, 5000);
+  assert.ok(data.categories.some((c) => c.name === 'Package Detail'));
+  // Paket reguler tidak punya biaya admin.
+  assert.ok(data.unlimited.filter((p) => !p.adminOnly).every((p) => p.adminFee === null));
 });
 
-test('non-admin: gating potong pulsa, SKU manual, dan SKU admin-only', async (t) => {
+test('non-admin: SKU admin terlihat, beli terkunci biaya admin, SKU manual tetap admin', async (t) => {
   const base = await startServer(t);
   const { cookie, data: loginData } = await login(base, USER_MDN);
   assert.equal(loginData.isAdmin, false);
@@ -199,11 +219,16 @@ test('non-admin: gating potong pulsa, SKU manual, dan SKU admin-only', async (t)
   assert.equal(me.data.validUntil, '2027-01-31');
 
   const catalogRes = await api(base, '/api/catalog?q=' + ADMIN_SKU, cookie);
-  assert.equal(catalogRes.data.itemsTotal, 0);
+  assert.equal(catalogRes.data.itemsTotal, 1);
+  assert.equal(catalogRes.data.items[0].adminOnly, true);
+  assert.equal(catalogRes.data.items[0].adminFee, 5000);
 
   const detail = await api(base, '/api/package/' + ADMIN_SKU, cookie);
-  assert.equal(detail.status, 404);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.data.package.adminOnly, true);
+  assert.equal(detail.data.package.adminFee, 5000);
 
+  // Paket reguler: potong pulsa tetap khusus admin.
   const pulsa = await api(base, '/api/buy/pulsa', cookie, {
     method: 'POST',
     body: { code: 'NS8GB1D' },
@@ -211,17 +236,28 @@ test('non-admin: gating potong pulsa, SKU manual, dan SKU admin-only', async (t)
   assert.equal(pulsa.status, 403);
   assert.match(pulsa.data.error, /admin/i);
 
+  // Paket khusus admin tanpa persetujuan biaya admin: 403 pesan jelas.
+  const pulsaAdminSku = await api(base, '/api/buy/pulsa', cookie, {
+    method: 'POST',
+    body: { code: ADMIN_SKU },
+  });
+  assert.equal(pulsaAdminSku.status, 403);
+  assert.match(pulsaAdminSku.data.error, /biaya admin/i);
+  assert.match(pulsaAdminSku.data.error, /unlimitedpaket_bot/);
+
   const manual = await api(base, '/api/admin/sku', cookie, {
     method: 'POST',
     body: { code: ADMIN_SKU },
   });
   assert.equal(manual.status, 403);
 
+  // QRIS Smartfren tidak boleh membypass biaya admin.
   const qrisAdminSku = await api(base, '/api/buy/qris', cookie, {
     method: 'POST',
     body: { code: ADMIN_SKU },
   });
-  assert.equal(qrisAdminSku.status, 404);
+  assert.equal(qrisAdminSku.status, 403);
+  assert.match(qrisAdminSku.data.error, /biaya admin/i);
 
   // Non-admin tetap boleh QRIS paket katalog biasa.
   const qris = await api(base, '/api/buy/qris', cookie, {
@@ -254,6 +290,8 @@ test('admin: SKU admin-only tampil, detail harga live, SKU manual, potong pulsa'
 
   const detail = await api(base, '/api/package/' + ADMIN_SKU, cookie);
   assert.equal(detail.status, 200);
+  assert.equal(detail.data.package.adminOnly, true);
+  assert.equal(detail.data.package.adminFee, 5000);
   assert.equal(detail.data.package.price, 39000); // harga live dari stub
   assert.equal(detail.data.package.catalogPrice, 40000);
   assert.equal(detail.data.package.priceSource, 'live');
@@ -323,4 +361,163 @@ test('detail fallback katalog: deskripsi dan benefit kosong, tidak dikarang', as
   assert.deepEqual(detail.data.package.benefits, []);
   assert.equal(detail.data.package.tncUrl, null);
   assert.equal(detail.data.package.recurring, false);
+});
+
+test('biaya admin: buat order, duplikat tidak dibuat, status hanya pemilik', async (t) => {
+  const base = await startServer(t);
+  const { cookie } = await login(base, USER_MDN);
+
+  const created = await api(base, '/api/admin-fee/order', cookie, {
+    method: 'POST',
+    body: { code: ADMIN_SKU },
+  });
+  assert.equal(created.status, 200);
+  assert.match(created.data.orderId, /^AP-[A-HJ-KM-NP-Z2-9]{6}$/);
+  assert.equal(created.data.sku, ADMIN_SKU);
+  assert.equal(created.data.fee, 5000);
+  assert.equal(created.data.status, 'pending_proof');
+  assert.equal(created.data.qrisImageUrl, '/qris-admin.png');
+  assert.equal(created.data.botUsername, '@unlimitedpaket_bot');
+  assert.ok(created.data.expiresAt);
+
+  // Order aktif yang sama dikembalikan, tidak buat duplikat.
+  const again = await api(base, '/api/admin-fee/order', cookie, {
+    method: 'POST',
+    body: { code: ADMIN_SKU },
+  });
+  assert.equal(again.status, 200);
+  assert.equal(again.data.orderId, created.data.orderId);
+
+  const status = await api(base, '/api/admin-fee/order/' + created.data.orderId, cookie);
+  assert.equal(status.status, 200);
+  assert.equal(status.data.status, 'pending_proof');
+
+  // Pengguna lain tidak bisa melihat order ini.
+  const { cookie: otherCookie } = await login(base, USER2_MDN);
+  const otherStatus = await api(
+    base,
+    '/api/admin-fee/order/' + created.data.orderId,
+    otherCookie,
+  );
+  assert.equal(otherStatus.status, 404);
+
+  // Paket reguler dan kode tidak dikenal ditolak.
+  const regular = await api(base, '/api/admin-fee/order', cookie, {
+    method: 'POST',
+    body: { code: 'NS8GB1D' },
+  });
+  assert.equal(regular.status, 400);
+  const unknown = await api(base, '/api/admin-fee/order', cookie, {
+    method: 'POST',
+    body: { code: 'TIDAKADA123' },
+  });
+  assert.equal(unknown.status, 404);
+
+  // Admin tidak perlu order biaya admin; tanpa login ditolak.
+  const { cookie: adminCookie } = await login(base, ADMIN_MDN);
+  const adminOrder = await api(base, '/api/admin-fee/order', adminCookie, {
+    method: 'POST',
+    body: { code: ADMIN_SKU },
+  });
+  assert.equal(adminOrder.status, 400);
+  const guest = await api(base, '/api/admin-fee/order', null, {
+    method: 'POST',
+    body: { code: ADMIN_SKU },
+  });
+  assert.equal(guest.status, 401);
+});
+
+test('biaya admin: approved bisa potong pulsa sekali lalu used; rejected/expired tetap 403', async (t) => {
+  const dir = tempDir(t);
+  const ordersFile = path.join(dir, 'orders.json');
+  const base = await startServer(t, { ordersFile });
+  const orders = createOrdersStore({ file: ordersFile });
+  const { cookie } = await login(base, USER_MDN);
+
+  // Buat order lewat API, setujui lewat store (seperti bot owner).
+  const created = await api(base, '/api/admin-fee/order', cookie, {
+    method: 'POST',
+    body: { code: ADMIN_SKU },
+  });
+  const orderId = created.data.orderId;
+  orders.update(orderId, {
+    status: 'approved',
+    decidedAt: new Date().toISOString(),
+    telegramChatId: 998877,
+    telegramUserId: 665544,
+  });
+
+  const buy = await api(base, '/api/buy/pulsa', cookie, {
+    method: 'POST',
+    body: { code: ADMIN_SKU },
+  });
+  assert.equal(buy.status, 200);
+  assert.equal(buy.data.ok, true);
+  assert.equal(orders.get(orderId).status, 'used');
+  assert.ok(orders.get(orderId).usedAt);
+
+  // Sekali pakai: beli lagi tanpa persetujuan baru ditolak.
+  const buyAgain = await api(base, '/api/buy/pulsa', cookie, {
+    method: 'POST',
+    body: { code: ADMIN_SKU },
+  });
+  assert.equal(buyAgain.status, 403);
+  assert.match(buyAgain.data.error, /biaya admin/i);
+
+  // Order baru yang ditolak owner tetap tidak bisa beli.
+  const second = await api(base, '/api/admin-fee/order', cookie, {
+    method: 'POST',
+    body: { code: ADMIN_SKU },
+  });
+  assert.notEqual(second.data.orderId, orderId);
+  orders.update(second.data.orderId, { status: 'rejected' });
+  const buyRejected = await api(base, '/api/buy/pulsa', cookie, {
+    method: 'POST',
+    body: { code: ADMIN_SKU },
+  });
+  assert.equal(buyRejected.status, 403);
+
+  // Order kedaluwarsa (dibuat 3 jam lalu, belum kirim bukti) tetap 403
+  // dan statusnya terbaca expired.
+  const pastStore = createOrdersStore({
+    file: ordersFile,
+    now: () => Date.now() - 3 * 60 * 60 * 1000,
+  });
+  const stale = pastStore.create({
+    mdn: realSmartfren.normalizeMdn(USER_MDN),
+    sku: ADMIN_SKU,
+    fee: 5000,
+  });
+  const staleStatus = await api(base, '/api/admin-fee/order/' + stale.id, cookie);
+  assert.equal(staleStatus.status, 200);
+  assert.equal(staleStatus.data.status, 'expired');
+  const buyExpired = await api(base, '/api/buy/pulsa', cookie, {
+    method: 'POST',
+    body: { code: ADMIN_SKU },
+  });
+  assert.equal(buyExpired.status, 403);
+});
+
+test('qris-admin.png: 404 jelas bila belum dipasang, 200 bila file ada', async (t) => {
+  const base = await startServer(t);
+  const missing = await api(base, '/qris-admin.png');
+  assert.equal(missing.status, 404);
+  assert.match(missing.data.error, /belum dipasang/i);
+
+  const dir = tempDir(t);
+  const imagePath = path.join(dir, 'qris-admin.png');
+  // PNG 1x1 transparan untuk tes (bukan gambar QRIS asli).
+  fs.writeFileSync(
+    imagePath,
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+      'base64',
+    ),
+  );
+  const base2 = await startServer(t, { qrisAdminImage: imagePath });
+  const res = await fetch(base2 + '/qris-admin.png');
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type') || '', /image\/png/);
+  const bytes = Buffer.from(await res.arrayBuffer());
+  assert.ok(bytes.length > 0);
 });

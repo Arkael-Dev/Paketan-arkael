@@ -16,6 +16,7 @@ const state = {
   searchPages: 1,
   detail: null,
   qrisTimer: null,
+  adminFeeTimer: null,
 };
 
 function esc(value) {
@@ -141,6 +142,7 @@ $('form-verify').addEventListener('submit', async (event) => {
 
 $('btn-logout').addEventListener('click', async () => {
   stopQrisPolling();
+  stopAdminFeePolling();
   try {
     await api('/api/auth/logout', { method: 'POST', body: {} });
   } catch {
@@ -218,6 +220,11 @@ function pkgCard(pkg, index) {
   const badges =
     (pkg.validity ? '<span class="pkg-validity">' + esc(pkg.validity) + '</span>' : '') +
     (pkg.adminOnly ? '<span class="pkg-tag">Khusus Admin</span>' : '');
+  const isAdmin = Boolean(state.me && state.me.isAdmin);
+  const feeNote =
+    pkg.adminOnly && !isAdmin
+      ? '<div class="pkg-fee-note">Biaya admin ' + formatRp(pkg.adminFee || 5000) + '</div>'
+      : '';
   return (
     '<button class="pkg-card' + (pkg.adminOnly ? ' pkg-card-admin' : '') +
     '" type="button" style="--i:' + Math.min(index || 0, 11) +
@@ -226,6 +233,7 @@ function pkgCard(pkg, index) {
     (badges ? '<div class="pkg-badges">' + badges + '</div>' : '') +
     '<div class="pkg-price">' + formatRp(pkg.price) + '</div>' +
     (meta.length ? '<div class="pkg-meta">' + meta.join('<br>') + '</div>' : '') +
+    feeNote +
     '</button>'
   );
 }
@@ -464,6 +472,7 @@ function openModal(html) {
 
 function closeModal() {
   stopQrisPolling();
+  stopAdminFeePolling();
   $('modal').classList.add('hidden');
   $('modal').classList.remove('modal-open');
   $('modal-body').innerHTML = '';
@@ -551,17 +560,30 @@ function renderDetail(pkg, balance) {
       '" target="_blank" rel="noopener">Syarat &amp; Ketentuan</a></p>';
   }
 
-  let pulsaButton;
-  if (!isAdmin) {
-    pulsaButton =
-      '<button class="btn btn-block" type="button" disabled>Bayar Potong Pulsa</button>' +
-      '<p class="pay-note">Bayar potong pulsa khusus admin. Silakan bayar pakai QRIS.</p>';
-  } else if (!pkg.canPayPulsa) {
-    pulsaButton =
-      '<button class="btn btn-block" type="button" disabled>Bayar Potong Pulsa</button>' +
-      '<p class="pay-note">Paket ini tidak bisa dibayar potong pulsa.</p>';
+  const needsAdminFee = Boolean(pkg.adminOnly && !isAdmin);
+  let payArea;
+  if (needsAdminFee) {
+    // Paket khusus admin untuk non-admin: alur biaya admin, bukan QRIS
+    // Smartfren. Tombol potong pulsa muncul setelah order disetujui.
+    payArea = '<div id="admin-fee-area">' + adminFeeIntroHtml(pkg) + '</div>';
   } else {
-    pulsaButton = '<button id="btn-buy-pulsa" class="btn btn-block" type="button">Bayar Potong Pulsa</button>';
+    let pulsaButton;
+    if (!isAdmin) {
+      pulsaButton =
+        '<button class="btn btn-block" type="button" disabled>Bayar Potong Pulsa</button>' +
+        '<p class="pay-note">Bayar potong pulsa khusus admin. Silakan bayar pakai QRIS.</p>';
+    } else if (!pkg.canPayPulsa) {
+      pulsaButton =
+        '<button class="btn btn-block" type="button" disabled>Bayar Potong Pulsa</button>' +
+        '<p class="pay-note">Paket ini tidak bisa dibayar potong pulsa.</p>';
+    } else {
+      pulsaButton = '<button id="btn-buy-pulsa" class="btn btn-block" type="button">Bayar Potong Pulsa</button>';
+    }
+    payArea =
+      '<div id="pay-area">' +
+      pulsaButton +
+      '<button id="btn-buy-qris" class="btn btn-primary btn-block" type="button">Bayar QRIS</button>' +
+      '</div>';
   }
 
   openModal(
@@ -576,21 +598,221 @@ function renderDetail(pkg, balance) {
     '<div class="detail-rows">' +
     rows.map((r) => '<div class="detail-row"><span>' + r[0] + '</span><span>' + r[1] + '</span></div>').join('') +
     '</div>' +
-    '<div id="pay-area">' +
-    pulsaButton +
-    '<button id="btn-buy-qris" class="btn btn-primary btn-block" type="button">Bayar QRIS</button>' +
-    '</div>',
+    payArea,
   );
 
   const btnPulsa = $('btn-buy-pulsa');
   if (btnPulsa) btnPulsa.addEventListener('click', confirmPulsa);
-  $('btn-buy-qris').addEventListener('click', buyQris);
+  const btnQris = $('btn-buy-qris');
+  if (btnQris) btnQris.addEventListener('click', buyQris);
+  if (needsAdminFee) initAdminFee(pkg);
+}
+
+/* ---------------- biaya admin paket khusus admin ---------------- */
+
+const ADMIN_FEE_STATUS_TEXT = {
+  pending_proof:
+    'Menunggu bukti pembayaran. Kirim screenshot bukti + kode order ke bot Telegram.',
+  proof_received: 'Bukti diterima. Menunggu persetujuan admin.',
+  approved: 'Disetujui admin. Sekarang kamu bisa bayar potong pulsa.',
+  rejected: 'Ditolak admin. Periksa bukti pembayaranmu, lalu buat order baru.',
+  expired: 'Kode order kedaluwarsa. Buat order baru untuk melanjutkan.',
+  used: 'Biaya admin sudah dipakai untuk pembelian paket ini.',
+};
+
+function adminFeeStorageKey(code) {
+  return 'arkaelAdminFeeOrder:' + code;
+}
+
+function loadSavedOrderId(code) {
+  try {
+    return window.localStorage.getItem(adminFeeStorageKey(code)) || '';
+  } catch {
+    return '';
+  }
+}
+
+function saveOrderId(code, orderId) {
+  try {
+    window.localStorage.setItem(adminFeeStorageKey(code), orderId);
+  } catch {
+    /* abaikan */
+  }
+}
+
+function clearSavedOrderId(code) {
+  try {
+    window.localStorage.removeItem(adminFeeStorageKey(code));
+  } catch {
+    /* abaikan */
+  }
+}
+
+function stopAdminFeePolling() {
+  if (state.adminFeeTimer) {
+    clearInterval(state.adminFeeTimer);
+    state.adminFeeTimer = null;
+  }
+}
+
+function adminFeeIntroHtml(pkg) {
+  const fee = pkg.adminFee || 5000;
+  return (
+    '<div class="admin-fee-box">' +
+    '<h3>Paket Khusus Admin</h3>' +
+    '<p>Paket ini hanya bisa dibeli setelah membayar biaya admin <strong>' +
+    formatRp(fee) +
+    '</strong> ke QRIS admin dan disetujui admin. Harga paket ' +
+    formatRp(pkg.price) +
+    ' tetap dipotong dari pulsa nomor kamu sendiri.</p>' +
+    '<ol class="admin-fee-steps">' +
+    '<li>Tekan tombol di bawah, lalu bayar biaya admin ke QRIS yang tampil.</li>' +
+    '<li>Kirim screenshot bukti pembayaran beserta kode order sebagai caption ke bot Telegram ' +
+    '<a href="https://t.me/unlimitedpaket_bot" target="_blank" rel="noopener">@unlimitedpaket_bot</a>.</li>' +
+    '<li>Setelah admin menyetujui, tombol Bayar Potong Pulsa aktif di sini.</li>' +
+    '</ol>' +
+    '<div class="admin-fee-error hidden" role="alert"></div>' +
+    '<button id="btn-admin-fee" class="btn btn-primary btn-block" type="button">Bayar Biaya Admin ' +
+    formatRp(fee) +
+    '</button>' +
+    '</div>'
+  );
+}
+
+function renderAdminFeeOrder(pkg, order) {
+  const area = $('admin-fee-area');
+  if (!area) return;
+  state.adminFeeStatus = order.status;
+  const statusText = ADMIN_FEE_STATUS_TEXT[order.status] || order.status;
+  const showQris = order.status === 'pending_proof' || order.status === 'proof_received';
+  const expiry =
+    order.status === 'pending_proof' && order.expiresAt
+      ? '<p class="muted small">Kirim bukti sebelum ' +
+        esc(new Date(order.expiresAt).toLocaleString('id-ID')) +
+        '.</p>'
+      : '';
+  let actions = '';
+  if (order.status === 'approved') {
+    actions =
+      '<button id="btn-buy-pulsa" class="btn btn-primary btn-block" type="button">Bayar Potong Pulsa</button>';
+  } else if (
+    order.status === 'rejected' ||
+    order.status === 'expired' ||
+    order.status === 'used'
+  ) {
+    actions =
+      '<button id="btn-admin-fee-new" class="btn btn-primary btn-block" type="button">Buat Order Baru</button>';
+  }
+  area.innerHTML =
+    '<div class="admin-fee-box">' +
+    '<h3>Biaya Admin ' + formatRp(order.fee || pkg.adminFee || 5000) + '</h3>' +
+    (showQris
+      ? '<div class="qr-wrap"><img alt="QRIS biaya admin" src="' +
+        esc(order.qrisImageUrl || '/qris-admin.png') +
+        '"></div>' +
+        '<p class="muted small">Pindai QRIS di atas, bayar tepat ' +
+        formatRp(order.fee || pkg.adminFee || 5000) +
+        ', lalu kirim screenshot bukti pembayaran beserta kode order di bawah ini sebagai caption ke bot Telegram ' +
+        '<a href="' + esc(order.botUrl || 'https://t.me/unlimitedpaket_bot') +
+        '" target="_blank" rel="noopener">' + esc(order.botUsername || '@unlimitedpaket_bot') +
+        '</a>.</p>'
+      : '') +
+    '<div class="muted small">Kode order kamu</div>' +
+    '<div class="admin-fee-code">' + esc(order.orderId) + '</div>' +
+    '<button id="btn-copy-order" class="btn btn-ghost btn-block" type="button">Salin Kode Order</button>' +
+    expiry +
+    '<div class="admin-fee-status is-' + esc(order.status) + '">' + esc(statusText) + '</div>' +
+    '<div class="admin-fee-error hidden" role="alert"></div>' +
+    actions +
+    '</div>';
+
+  const copyBtn = $('btn-copy-order');
+  if (copyBtn) {
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(order.orderId);
+        copyBtn.textContent = 'Kode Tersalin';
+      } catch {
+        copyBtn.textContent = order.orderId;
+      }
+    });
+  }
+  const pulsaBtn = $('btn-buy-pulsa');
+  if (pulsaBtn) pulsaBtn.addEventListener('click', confirmPulsa);
+  const newBtn = $('btn-admin-fee-new');
+  if (newBtn) newBtn.addEventListener('click', () => startAdminFeeOrder(pkg));
+
+  if (order.status === 'pending_proof' || order.status === 'proof_received') {
+    pollAdminFeeOrder(pkg, order.orderId);
+  } else {
+    stopAdminFeePolling();
+  }
+}
+
+function pollAdminFeeOrder(pkg, orderId) {
+  stopAdminFeePolling();
+  state.adminFeeTimer = setInterval(async () => {
+    if (!$('admin-fee-area') || !state.detail || state.detail.code !== pkg.code) {
+      stopAdminFeePolling();
+      return;
+    }
+    try {
+      const order = await api('/api/admin-fee/order/' + encodeURIComponent(orderId));
+      if (!$('admin-fee-area') || !state.detail || state.detail.code !== pkg.code) {
+        stopAdminFeePolling();
+        return;
+      }
+      if (order.status !== state.adminFeeStatus) renderAdminFeeOrder(pkg, order);
+    } catch {
+      /* jaringan sesaat; lanjut polling */
+    }
+  }, 4000);
+}
+
+async function startAdminFeeOrder(pkg) {
+  const btn = $('btn-admin-fee') || $('btn-admin-fee-new');
+  setBusy(btn, true, 'Membuat order...');
+  try {
+    const order = await api('/api/admin-fee/order', {
+      method: 'POST',
+      body: { code: pkg.code },
+    });
+    saveOrderId(pkg.code, order.orderId);
+    renderAdminFeeOrder(pkg, order);
+  } catch (err) {
+    setBusy(btn, false);
+    const errorBox = document.querySelector('.admin-fee-error');
+    if (errorBox) {
+      errorBox.textContent = err.message;
+      errorBox.classList.remove('hidden');
+    } else {
+      showAlert(err.message, 'error');
+    }
+  }
+}
+
+async function initAdminFee(pkg) {
+  const startBtn = $('btn-admin-fee');
+  if (startBtn) startBtn.addEventListener('click', () => startAdminFeeOrder(pkg));
+  const savedId = loadSavedOrderId(pkg.code);
+  if (!savedId) return;
+  try {
+    const order = await api('/api/admin-fee/order/' + encodeURIComponent(savedId));
+    if (state.detail && state.detail.code === pkg.code && $('admin-fee-area')) {
+      renderAdminFeeOrder(pkg, order);
+    }
+  } catch {
+    clearSavedOrderId(pkg.code);
+  }
 }
 
 function confirmPulsa() {
   const pkg = state.detail;
   if (!pkg) return;
-  $('pay-area').innerHTML =
+  stopAdminFeePolling();
+  const area = $('pay-area') || $('admin-fee-area');
+  if (!area) return;
+  area.innerHTML =
     '<div class="confirm-box">' +
     '<div class="confirm-summary">' +
     '<div class="confirm-name">' + esc(pkg.name) + '</div>' +
@@ -609,6 +831,7 @@ function confirmPulsa() {
     setBusy(btn, true, 'Memproses...');
     try {
       const data = await api('/api/buy/pulsa', { method: 'POST', body: { code: pkg.code } });
+      clearSavedOrderId(pkg.code);
       openModal(
         '<div class="success-check" aria-hidden="true">' +
         '<svg viewBox="0 0 52 52"><circle class="check-circle" cx="26" cy="26" r="24"></circle>' +
