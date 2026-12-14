@@ -972,7 +972,13 @@ function renderQris(order, pkg) {
 
 /* ---------------- masuk aplikasi / mode tamu ---------------- */
 
+function hideLoading() {
+  const loading = $('view-loading');
+  if (loading) loading.classList.add('hidden');
+}
+
 function showGuest() {
+  hideLoading();
   $('view-hero').classList.remove('hidden');
   $('view-login').classList.remove('hidden');
   $('cara-beli').classList.remove('hidden');
@@ -994,6 +1000,7 @@ $('btn-login-nav').addEventListener('click', goToLogin);
 
 async function enterApp() {
   await loadMe();
+  hideLoading();
   $('view-hero').classList.add('hidden');
   $('view-login').classList.add('hidden');
   $('cara-beli').classList.add('hidden');
@@ -1037,6 +1044,8 @@ function handleDeepLink() {
       showAlert(err.message, 'error');
     }
     moveTabIndicator();
+  } finally {
+    hideLoading();
   }
   handleDeepLink();
 })();

@@ -34,17 +34,18 @@
     </nav>
     <div class="topbar-actions">
       <span class="online-pill"><span class="online-dot" aria-hidden="true"></span>Online</span>
-      <button id="btn-login-nav" class="btn btn-primary btn-pill" type="button">Masuk</button>
+      <button id="btn-login-nav" class="btn btn-primary btn-pill hidden" type="button">Masuk</button>
       <button id="btn-logout" class="btn btn-ghost btn-pill hidden" type="button">Keluar</button>
     </div>
   </div>
 </header>
 
 <main class="container">
+  <div id="view-loading" class="view-loading" role="status">Memuat Arkael Paket...</div>
   <div id="alert" class="alert hidden" role="alert"></div>
 
   <!-- Hero tamu, gaya Arkael AI -->
-  <section id="view-hero" class="hero">
+  <section id="view-hero" class="hero hidden">
     <span class="hero-badge"><span class="online-dot" aria-hidden="true"></span>Paket Smartfren aktif</span>
     <h1 class="hero-title">Tembak Paket Smartfren<br><span class="hero-title-accent">Tanpa Ribet</span></h1>
     <p class="hero-subtitle">Unlimited, kuota nonstop, dan ratusan paket lain langsung ke nomor kamu. Masuk pakai OTP, pilih paket, bayar QRIS. Paket aktif otomatis.</p>
@@ -56,7 +57,7 @@
   </section>
 
   <!-- Login -->
-  <section id="view-login" class="card login-card">
+  <section id="view-login" class="card login-card hidden">
     <div class="login-hero">
       <span class="login-logo"><img src="/logo.png" alt="Logo Arkael" width="72" height="72"></span>
       <div class="login-name">Arkael Paket</div>
@@ -164,7 +165,7 @@
   </section>
 
   <!-- Cara beli -->
-  <section id="cara-beli" class="cara-beli">
+  <section id="cara-beli" class="cara-beli hidden">
     <h2>Cara Beli</h2>
     <div class="steps">
       <div class="step-card">

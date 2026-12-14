@@ -1119,3 +1119,10 @@ input:focus {
 @media (prefers-reduced-motion: reduce) {
   .online-dot, .login-logo { animation: none !important; }
 }
+
+.view-loading {
+  padding: 64px 16px;
+  text-align: center;
+  color: var(--muted, #c4b5e8);
+  font-weight: 600;
+}
