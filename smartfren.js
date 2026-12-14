@@ -14,6 +14,8 @@ const HOSTS = {
   sfpasV4: 'https://custinfo.smartfren.com/sfpas/registry/v4',
   info: 'https://transactional-mysf.smartfren.com/info-service/api',
   paggr: 'https://custinfo.smartfren.com/paggr-mysf-services',
+  engine: 'https://custinfo.smartfren.com/engine',
+  rewardWeb: 'https://sp-web.smartfren.com',
 };
 
 const DEVICE = {
@@ -107,7 +109,7 @@ function formatRp(value) {
 
 async function fetchJson(url, spec = {}) {
   const method = (spec.method || 'GET').toUpperCase();
-  const headers = { ...deviceHeaders(), ...(spec.headers || {}) };
+  const headers = spec.rawHeaders ? { ...(spec.headers || {}) } : { ...deviceHeaders(), ...(spec.headers || {}) };
   const body =
     spec.body === undefined
       ? undefined
@@ -607,7 +609,7 @@ async function buyWithBalance(session, pkg, locationName) {
     pickString(result, 'msg') ||
     pickString(result, 'message') ||
     upstreamMessage(result, 'Pembelian tidak berhasil.');
-  return { success: status === '1' || status === '00', message, status };
+  return { success: status === '1' || status === '00', message, status, raw: sanitizeUpstream(res.json) };
 }
 
 /* ---------------- QRIS (Paggr) ---------------- */
@@ -688,6 +690,7 @@ async function createQrisOrder(session, pkg, mdn, locationName) {
     total: pickNumber(payload, 'totalPrice') ?? pkg.price,
     qrImage,
     expiresAt,
+    raw: sanitizeUpstream(body),
   };
 }
 
@@ -719,6 +722,238 @@ async function getPaymentStatus(session, reference) {
   return 'pending';
 }
 
+/* ---------------- respons asli (tersanitasi) ---------------- */
+const SECRET_KEY = /token|session|jwt|otp|password|secret|authorization|cookie|refresh/i;
+function sanitizeUpstream(value, depth = 0) {
+  if (depth > 6) return '[dipotong]';
+  if (Array.isArray(value)) return value.slice(0, 30).map((v) => sanitizeUpstream(v, depth + 1));
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value).slice(0, 60)) {
+      out[k] = SECRET_KEY.test(k) ? '[disembunyikan]' : sanitizeUpstream(v, depth + 1);
+    }
+    return out;
+  }
+  if (typeof value === 'string') {
+    if (/^data:image\//i.test(value) || value.length > 2000) return value.slice(0, 120) + '...[dipotong]';
+    return value;
+  }
+  return value === undefined ? null : value;
+}
+
+/* ---------------- riwayat transaksi ---------------- */
+function normalizeHistoryItem(raw) {
+  const item = asRecord(raw);
+  const title = pickString(item, 'title') || pickString(item, 'productName') || pickString(item, 'packName') || pickString(item, 'transactionType') || 'Transaksi';
+  const amount = pickNumber(item, 'amount') ?? pickNumber(item, 'price') ?? null;
+  const statusRaw = ['status','transactionStatus','trxStatus','paymentStatus','orderStatus','state','statusDesc','transactionStatusDesc','statusMessage','resultMessage']
+    .map((f) => pickString(item, f) || '').join(' ').toLowerCase();
+  let status = 'unknown';
+  if (/fail|gagal|batal|cancel|expire|kadaluarsa|tolak|reject|error/.test(statusRaw)) status = 'failed';
+  else if (/pending|proses|wait|menunggu|unpaid|belum/.test(statusRaw)) status = 'pending';
+  else if (/success|sukses|berhasil|paid|lunas|settle|complete|selesai/.test(statusRaw)) status = 'success';
+  const date = pickString(item, 'date') || pickString(item, 'transactionDate') || pickString(item, 'createdAt') || '';
+  const validity = pickString(item, 'filterValidity') || '';
+  const quota = pickString(item, 'totalBenefit') || '';
+  return {
+    id: pickString(item, 'id') || pickString(item, 'transactionId') || `${title}-${date}-${amount ?? ''}`,
+    title, date, amount, status,
+    subtitle: pickString(item, 'subtitle') || [validity, quota].filter(Boolean).join(' · ') || pickString(item, 'description') || 'Pembelian paket',
+    type: pickString(item, 'transactionType') || pickString(item, 'type') || '',
+  };
+}
+async function getHistory(session) {
+  const res = await fetchJson(`${HOSTS.legacyRpc}?getTransactionHistoryRev`, {
+    method: 'POST',
+    body: { id: 1, jsonrpc: '2.0', method: 'getTransactionHistoryRev', params: rpcParams(session), requestType: 'history' },
+  });
+  if (!res.ok) throw new Error(upstreamMessage(res.json, 'Riwayat tidak bisa dimuat.'));
+  const result = pick(res.json, 'result') ?? res.json;
+  const data = pick(result, 'data') ?? result;
+  const list = Array.isArray(data) ? data : (pickArray(data, 'transactionHistory').length ? pickArray(data, 'transactionHistory') : pickArray(data, 'data'));
+  return { items: list.map(normalizeHistoryItem).slice(0, 50) };
+}
+async function getPaymentStatusDetail(session, reference) {
+  const body = await paggrFetch(session, '/v2/status', { method: 'POST', body: { reference, store: 'MYSF' } });
+  // status dihitung ulang dari body yang sama lewat logika getPaymentStatus tidak bisa dipakai
+  // tanpa request kedua, jadi hitung ringkas di sini.
+  const data = asRecord(pick(body, 'data') ?? body);
+  const code = pickNumber(data, 'result', 'code');
+  let status = 'pending';
+  if (code === 0) status = 'paid';
+  else if (code !== undefined && [72, 93, 408].includes(code)) status = 'failed';
+  else {
+    const tokens = [pickString(data,'result','status'), pickString(data,'order','status'), pickString(data,'status')].filter(Boolean).join(' ').toLowerCase();
+    if (/paid|success|sukses|settled|completed/.test(tokens)) status = 'paid';
+    else if (/fail|gagal|expired|cancel/.test(tokens)) status = 'failed';
+  }
+  return { status, raw: sanitizeUpstream(body) };
+}
+
+/* ---------------- SmartPoin & hadiah ---------------- */
+const WEB_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  Accept: 'application/json', 'Accept-Language': 'id-ID,id;q=0.9',
+};
+function rewardMessage(value, fallback) {
+  const first = asRecord(pickArray(value, 'errors')[0]);
+  const display = first.displayMessage;
+  if (typeof display === 'string' && display.trim()) return display.trim();
+  if (display && typeof display === 'object') { const l = pickString(display, 'id') || pickString(display, 'en'); if (l) return l; }
+  return pickString(first, 'message') || upstreamMessage(value, fallback);
+}
+function accepted(value) { return value === undefined || value === null || ['0','1','00','200','success','ok'].includes(String(value).toLowerCase()); }
+async function pointAccess(session) {
+  const res = await fetchJson(`${HOSTS.engine}/v3/smartpoin/status?smartpoin-status`, {
+    headers: { Authorization: `Bearer ${session}`, 'Accept-Language': LANG },
+  });
+  if (!res.ok || !accepted(pick(res.json, 'status'))) throw new Error(rewardMessage(res.json, 'SmartPoin tidak bisa dimuat.'));
+  const payload = asRecord(pick(res.json, 'data') ?? res.json);
+  const result = asRecord(pick(payload, 'result') ?? payload);
+  const token = pickString(result, 'token');
+  if (!token) throw new Error('Server tidak mengirim akses SmartPoin.');
+  return { token, points: pickNumber(result, 'pointBalance') ?? 0, tier: pickString(result, 'tierLabel') || null };
+}
+async function getRewardSummary(session) {
+  const p = await pointAccess(session);
+  return { points: p.points, tier: p.tier };
+}
+async function rewardSession(session) {
+  const point = await pointAccess(session);
+  const res = await fetchJson(`${HOSTS.rewardWeb}/api/v3/authentication/token`, {
+    method: 'POST', rawHeaders: true,
+    headers: { ...WEB_HEADERS, Origin: HOSTS.rewardWeb, Referer: HOSTS.rewardWeb + '/', 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ token: point.token }).toString(),
+  });
+  const jwt = pickString(res.json, 'jwt') || pickString(res.json, 'data', 'jwt');
+  if (!res.ok || !jwt) throw new Error(rewardMessage(res.json, 'Katalog hadiah tidak bisa dibuka.'));
+  const data = asRecord(pick(res.json, 'data') ?? res.json);
+  return { jwt, points: pickNumber(data, 'pointBalance') ?? point.points, tier: point.tier || pickString(data, 'tierLabel') || null };
+}
+async function rewardFetch(jwt, path, init = {}) {
+  const res = await fetchJson(`${HOSTS.rewardWeb}${path}`, {
+    method: init.method || 'GET', body: init.body, rawHeaders: true,
+    headers: { ...WEB_HEADERS, Origin: HOSTS.rewardWeb, Referer: HOSTS.rewardWeb + '/', Authorization: `Bearer ${jwt}`, ...(init.body ? { 'Content-Type': 'application/json' } : {}) },
+  });
+  if (!res.ok) throw new Error(rewardMessage(res.json, 'Katalog hadiah bermasalah.'));
+  return res.json;
+}
+function normalizeReward(raw) {
+  const item = asRecord(raw);
+  const id = pickNumber(item, 'id'); const name = (pickString(item, 'name') || '').trim();
+  if (!id || !name) return null;
+  const image = pickString(item, 'image') || pickString(item, 'image2') || '';
+  const status = pickNumber(item, 'status'); const stock = pickNumber(item, 'stockPercentage');
+  return {
+    id, name, points: pickNumber(item, 'price') ?? 0,
+    category: pickArray(item, 'rewardCategoryName').map(String).find(Boolean) || 'Hadiah',
+    image: /^https:\/\//i.test(image) ? image : null,
+    expiresAt: pickString(item, 'endAt') || null,
+    available: (status === undefined || status === 1) && (stock === undefined || stock > 0),
+  };
+}
+async function getRewards(session, query = {}) {
+  const page = Math.max(1, Math.floor(Number(query.page)) || 1);
+  const pageSize = Math.min(24, Math.max(1, Math.floor(Number(query.pageSize)) || 12));
+  const rs = await rewardSession(session);
+  const params = new URLSearchParams({ limit: String(pageSize), page: String(page) });
+  if (Number(query.categoryId) > 0) params.set('categoryId', String(Math.floor(Number(query.categoryId))));
+  const [list, cats] = await Promise.all([
+    rewardFetch(rs.jwt, `/api/v3/rewards?${params}`),
+    rewardFetch(rs.jwt, '/api/v3/reward-categories').catch(() => ({})),
+  ]);
+  const items = pickArray(list, 'rewards').map(normalizeReward).filter(Boolean);
+  const total = pickNumber(list, 'totalRewards') ?? items.length;
+  const categories = [];
+  for (const raw of pickArray(cats, 'rewardCategories')) {
+    const id = pickNumber(raw, 'id'); const name = (pickString(raw, 'name') || '').trim();
+    if (id && name && !categories.some((c) => c.id === id)) categories.push({ id, name });
+  }
+  return { points: rs.points, tier: rs.tier, categories, items, page, pageSize, total, totalPages: Math.max(1, pickNumber(list, 'totalPage') ?? Math.ceil(total / pageSize)) };
+}
+async function rewardDetailWith(rs, id) {
+  const body = await rewardFetch(rs.jwt, `/api/v3/rewards/${id}`);
+  const reward = asRecord(pick(body, 'reward') ?? body);
+  const item = normalizeReward(reward);
+  if (!item) throw Object.assign(new Error('Hadiah tidak ditemukan.'), { status: 404 });
+  let reason = null;
+  if (body.isInWaitingTime === true) reason = 'Kamu baru saja menukar poin. Coba lagi setelah 5 menit.';
+  else if (!item.available) reason = 'Hadiah ini sedang tidak tersedia.';
+  else if (rs.points < item.points) reason = 'Poin kamu belum cukup untuk hadiah ini.';
+  else if (body.isEligible === false) reason = 'Hadiah ini belum tersedia untuk akunmu.';
+  return { ...item, description: stripHtml(pickString(reward, 'description') || '').slice(0, 4000),
+    terms: stripHtml(pickString(reward, 'tnc') || '').slice(0, 4000),
+    instruction: stripHtml(pickString(reward, 'instruction') || '').slice(0, 2000),
+    eligible: reason === null, reason, pointsBalance: rs.points, maxPerAccount: pickNumber(reward, 'maxPerAccount') ?? null };
+}
+async function getRewardDetail(session, id) { return rewardDetailWith(await rewardSession(session), id); }
+async function redeemReward(session, id) {
+  const rs = await rewardSession(session);
+  const detail = await rewardDetailWith(rs, id);
+  if (!detail.eligible) throw Object.assign(new Error(detail.reason || 'Hadiah belum bisa ditukar.'), { status: 409 });
+  const now = Date.now();
+  const res = await fetchJson(`${HOSTS.rewardWeb}/api/v3/rewards/${id}/redemptions?quantity=1`, {
+    method: 'POST', rawHeaders: true,
+    headers: { ...WEB_HEADERS, Origin: HOSTS.rewardWeb, Referer: HOSTS.rewardWeb + '/', Authorization: `Bearer ${rs.jwt}`, 'Content-Type': 'application/json' },
+    body: { externalId: String(now), externalDate: new Date(now).toISOString() },
+  });
+  const code = pick(res.json, 'code');
+  if (!res.ok || (code !== undefined && String(code) !== '200')) throw Object.assign(new Error(rewardMessage(res.json, 'Penukaran poin gagal. Coba lagi.')), { status: 409 });
+  const vouchers = [];
+  for (const raw of [...pickArray(res.json, 'voucherDetails'), ...pickArray(res.json, 'vouchers'), ...pickArray(res.json, 'data', 'voucherDetails'), ...pickArray(res.json, 'data', 'vouchers')]) {
+    const v = asRecord(raw);
+    const vcode = pickString(v, 'code') || pickString(v, 'voucherCode') || pickString(v, 'serialNumber') || pickString(v, 'voucherNo') || null;
+    vouchers.push({ code: vcode, label: pickString(v, 'name') || pickString(v, 'title') || 'Voucher', expiresAt: pickString(v, 'expiredAt') || pickString(v, 'expiry') || pickString(v, 'endAt') || null });
+  }
+  let remaining = null;
+  try { remaining = (await pointAccess(session)).points; } catch { remaining = Math.max(0, rs.points - detail.points); }
+  return { success: true, message: rewardMessage(res.json, 'Poin berhasil ditukar.'), pointsRemaining: remaining, vouchers, raw: sanitizeUpstream(res.json) };
+}
+
+/* ---------------- klaim poin harian ---------------- */
+function normalizeDaily(json) {
+  const payload = asRecord(pick(json, 'data') ?? json);
+  const root = asRecord(pick(payload, 'result') ?? payload);
+  const days = pickArray(root, 'dailyCheckin').map((raw, i) => {
+    const row = asRecord(raw);
+    return { day: pickNumber(row, 'day') ?? i + 1, points: pickNumber(row, 'smartpoin') ?? 0,
+      checked: Boolean(pickString(row, 'checkinDate')) || row.isConsecutive === true, current: false,
+      rewardName: pickString(row, 'rewardName') || pickString(row, 'reward', 'name') || null };
+  });
+  const next = days.find((d) => !d.checked) || null;
+  if (next) next.current = true;
+  const active = root.isActive !== false && root.isActive !== 0 && root.isActive !== '0';
+  const claimedToday = root.isCheckin === true;
+  return { canClaim: active && !claimedToday && Boolean(next), claimedToday, active,
+    day: next ? next.day : null, nextPoints: next ? next.points : null,
+    message: claimedToday ? (pickString(root, 'alreadyCheckInLabel') || 'Kamu sudah check-in hari ini.') : (pickString(root, 'description') || 'Belum check-in hari ini.'),
+    days };
+}
+async function dailyRequest(session, method) {
+  const res = await fetchJson(`${HOSTS.engine}/v3/treasurehunt/check-in`, {
+    method, headers: { Authorization: `Bearer ${session}`, sessionId: session, 'Accept-Language': LANG },
+  });
+  if (!res.ok || !accepted(pick(res.json, 'status'))) throw new Error(rewardMessage(res.json, 'Check-in harian bermasalah.'));
+  return res.json;
+}
+async function getDailyCheckIn(session) { return normalizeDaily(await dailyRequest(session, 'GET')); }
+async function claimDailyCheckIn(session) {
+  const before = await getDailyCheckIn(session);
+  if (!before.canClaim) throw Object.assign(new Error(before.message), { status: 409 });
+  const res = await fetchJson(`${HOSTS.engine}/v3/treasurehunt/check-in`, {
+    method: 'POST', headers: { Authorization: `Bearer ${session}`, sessionId: session, 'Accept-Language': LANG },
+  });
+  if (!res.ok || !accepted(pick(res.json, 'status')) || !accepted(pick(res.json, 'code'))) {
+    throw Object.assign(new Error(rewardMessage(res.json, 'Check-in gagal. Coba lagi.')), { status: 409 });
+  }
+  const daily = await getDailyCheckIn(session).catch(() => ({ ...before, canClaim: false, claimedToday: true, message: 'Kamu sudah check-in hari ini.' }));
+  let remaining = null;
+  try { remaining = (await pointAccess(session)).points; } catch { /* abaikan */ }
+  return { success: true, message: before.nextPoints !== null ? `Check-in berhasil. +${before.nextPoints} poin.` : 'Check-in berhasil.',
+    pointsAwarded: before.nextPoints, pointsRemaining: remaining, daily, raw: sanitizeUpstream(res.json) };
+}
+
+
 module.exports = {
   setLang,
   formatRp,
@@ -736,4 +971,16 @@ module.exports = {
   buyWithBalance,
   createQrisOrder,
   getPaymentStatus,
+  getPaymentStatusDetail,
+  sanitizeUpstream,
+  normalizeHistoryItem,
+  getHistory,
+  normalizeReward,
+  normalizeDaily,
+  getRewardSummary,
+  getRewards,
+  getRewardDetail,
+  redeemReward,
+  getDailyCheckIn,
+  claimDailyCheckIn,
 };

@@ -28,6 +28,7 @@ const path = require('node:path');
 const defaultSmartfren = require('./smartfren');
 const catalog = require('./catalog');
 const { createOrdersStore } = require('./orders');
+const { createSkuStore, applyOverrides, cleanSku } = require('./sku-store');
 
 /** SKU khusus admin: terlihat semua, beli terkunci biaya admin. */
 const ADMIN_ONLY_SKUS = ['UNL40K28D5G_CLM', 'UNL50K28D5G_CLM'];
@@ -169,11 +170,11 @@ function publicSku(sku, adminFee) {
  * Yang terkunci adalah pembeliannya, bukan visibilitasnya.
  */
 const HIDDEN_UNTIL = Date.parse('2026-12-21T00:00:00+07:00');
+const HIDDEN_SKUS = ['UNL40K28D5G_CLM'];
 function isHiddenCode(code) {
-  return Date.now() < HIDDEN_UNTIL && isAdminOnlyCode(code);
+  return Date.now() < HIDDEN_UNTIL && HIDDEN_SKUS.includes(String(code || '').trim().toUpperCase());
 }
-function visibleSkus(isAdmin) {
-  const all = catalog.all();
+function visibleSkus(isAdmin, all = catalog.all()) {
   return isAdmin ? all : all.filter((sku) => !isHiddenCode(sku.code));
 }
 
@@ -232,6 +233,16 @@ function createServer(options = {}) {
       ? Number(options.adminFee ?? process.env.ADMIN_FEE)
       : DEFAULT_ADMIN_FEE;
   const orders = options.orders || createOrdersStore({ file: options.ordersFile });
+  const skuStore = options.skuStore || createSkuStore({ file: options.skuStoreFile });
+  function effectiveSkus() {
+    return applyOverrides(catalog.all(), skuStore.data())
+      .filter((sku) => catalog.isBuyable(sku))
+      .sort((a, b) => a.price - b.price || String(a.name).localeCompare(String(b.name), 'id'));
+  }
+  function effectiveByCode(code) {
+    const wanted = String(code || '').trim().toUpperCase();
+    return effectiveSkus().find((sku) => String(sku.code).toUpperCase() === wanted) || null;
+  }
   const rawQrisImage =
     options.qrisAdminImage ||
     process.env.QRIS_ADMIN_IMAGE ||
@@ -267,8 +278,8 @@ function createServer(options = {}) {
     res.end(body);
   }
 
-  function sendError(res, status, message, extraHeaders) {
-    sendJson(res, status, { ok: false, error: message }, extraHeaders);
+  function sendError(res, status, message, extraHeaders, extra) {
+    sendJson(res, status, { ok: false, error: message, ...(extra || {}) }, extraHeaders);
   }
 
   function readJsonBody(req) {
@@ -349,11 +360,7 @@ function createServer(options = {}) {
    * (ditegakkan di handler beli). Kode di luar katalog hanya boleh lewat
    * jalur manual admin.
    */
-  function resolveCatalogSku(code) {
-    const sku = catalog.byCode(code);
-    if (!sku || !catalog.isBuyable(sku)) return null;
-    return sku;
-  }
+  function resolveCatalogSku(code) { return effectiveByCode(code); }
 
   /**
    * Detail paket: harga live dari server, fallback harga katalog + flag.
@@ -486,10 +493,16 @@ function createServer(options = {}) {
         'Set-Cookie': sessionCookieHeader(req, '', 0),
       });
     }
-    const [account, activePlan] = await Promise.all([
+    const [account, activePlan, points, history] = await Promise.all([
       accountOf(auth),
       smartfren.getActivePlan(auth.session.sessionId).catch(() => ({ packages: [], benefits: [] })),
+      smartfren.getRewardSummary ? smartfren.getRewardSummary(auth.session.sessionId).catch(() => null) : null,
+      smartfren.getHistory ? smartfren.getHistory(auth.session.sessionId).catch(() => null) : null,
     ]);
+    const visible = visibleSkus(auth.isAdmin, effectiveSkus());
+    const recommended = [...hotFrom(visible), ...unlimitedFrom(visible)]
+      .filter((sku, i, arr) => arr.findIndex((x) => x.code === sku.code) === i).slice(0, 6)
+      .map((sku) => publicSku(sku, adminFee));
     sendJson(
       res,
       200,
@@ -503,6 +516,9 @@ function createServer(options = {}) {
         statusLabel: account.statusLabel,
         offerName: account.offerName,
         activePlan,
+        points,
+        recommended,
+        recentActivity: history ? history.items.slice(0, 5) : [],
       },
       authHeaders(auth),
     );
@@ -514,7 +530,7 @@ function createServer(options = {}) {
     // terkunci (lihat handler beli dan order biaya admin).
     const auth = await requireAuth(req).catch(() => null);
     const isAdmin = Boolean(auth && auth.isAdmin);
-    const visible = visibleSkus(isAdmin);
+    const visible = visibleSkus(isAdmin, effectiveSkus());
 
     const q = url.searchParams.get('q') || '';
     const category = url.searchParams.get('category') || '';
@@ -595,8 +611,8 @@ function createServer(options = {}) {
     if (!code || code.length > 64) {
       return sendError(res, 400, 'Kode SKU tidak valid.');
     }
-    const sku = catalog.byCode(code);
-    const detail = await packageDetail(auth, code, sku && catalog.isBuyable(sku) ? sku : null);
+    const sku = effectiveByCode(code);
+    const detail = await packageDetail(auth, code, sku);
     let balance = null;
     try {
       balance = (await accountOf(auth)).balance;
@@ -613,8 +629,8 @@ function createServer(options = {}) {
    * admin oleh non-admin digating order biaya admin di handler beli.
    */
   function resolveBuyTarget(code, isAdmin) {
-    const sku = catalog.byCode(code);
-    if (sku && catalog.isBuyable(sku)) return { catalogSku: sku, code: sku.code };
+    const sku = effectiveByCode(code);
+    if (sku) return { catalogSku: sku, code: sku.code };
     if (isAdmin && code) return { catalogSku: null, code };
     return { errorStatus: 404 };
   }
@@ -687,7 +703,7 @@ function createServer(options = {}) {
           `success=${result.success} upstreamStatus=${result.status || '-'} message=${result.message || '-'}`,
       );
       if (!result.success) {
-        return sendError(res, 502, result.message || 'Pembelian tidak berhasil.');
+        return sendError(res, 502, result.message || 'Pembelian tidak berhasil.', {}, result.raw ? { raw: result.raw } : null);
       }
       if (approvedOrder) {
         // Biaya admin satu kali pakai: order ditandai used hanya setelah
@@ -703,6 +719,7 @@ function createServer(options = {}) {
           ok: true,
           message: result.message || 'Paket berhasil dibeli.',
           package: { code: detail.code, name: detail.name, price: detail.price },
+          raw: result.raw || null,
         },
         authHeaders(auth),
       );
@@ -746,7 +763,7 @@ function createServer(options = {}) {
           `[buy-qris] code=${detail.code} price=${detail.price} priceSource=${detail.priceSource} ` +
             `error=${(err && err.message) || err}`,
         );
-        return sendError(res, 502, friendlyBuyError(err, auth.isAdmin));
+        return sendError(res, 502, friendlyBuyError(err, auth.isAdmin), {}, err.raw ? { raw: err.raw } : null);
       }
       sendJson(
         res,
@@ -758,6 +775,7 @@ function createServer(options = {}) {
           qrImage: order.qrImage,
           expiresAt: order.expiresAt,
           package: { code: detail.code, name: detail.name, price: detail.price },
+          raw: order.raw || null,
         },
         authHeaders(auth),
       );
@@ -773,8 +791,12 @@ function createServer(options = {}) {
     if (!reference || reference.length > 128) {
       return sendError(res, 400, 'Referensi pembayaran tidak valid.');
     }
-    const status = await smartfren.getPaymentStatus(auth.session.sessionId, reference);
-    sendJson(res, 200, { ok: true, status }, authHeaders(auth));
+    let status; let raw = null;
+    if (smartfren.getPaymentStatusDetail) {
+      const detailStatus = await smartfren.getPaymentStatusDetail(auth.session.sessionId, reference);
+      status = detailStatus.status; raw = detailStatus.raw || null;
+    } else status = await smartfren.getPaymentStatus(auth.session.sessionId, reference);
+    sendJson(res, 200, { ok: true, status, raw }, authHeaders(auth));
   }
 
   /* -------- biaya admin paket khusus admin -------- */
@@ -807,8 +829,8 @@ function createServer(options = {}) {
     const body = await readJsonBody(req);
     const code = String(body.code || '').trim();
     if (!code) return sendError(res, 400, 'Kode paket kosong.');
-    const sku = catalog.byCode(code);
-    if (!sku || !catalog.isBuyable(sku)) {
+    const sku = effectiveByCode(code);
+    if (!sku) {
       return sendError(res, 404, 'Paket tidak ditemukan.');
     }
     if (!isAdminOnlyCode(sku.code)) {
@@ -863,6 +885,96 @@ function createServer(options = {}) {
       });
       res.end(req.method === 'HEAD' ? undefined : data);
     });
+  }
+
+
+  /* -------- poin, riwayat, admin katalog -------- */
+  async function requireLogin(req, res) {
+    const auth = await requireAuth(req);
+    if (!auth) { sendError(res, 401, 'Masuk dulu dengan OTP.'); return null; }
+    return auth;
+  }
+  async function handleRewards(req, res, url) {
+    const auth = await requireLogin(req, res); if (!auth) return;
+    const data = await smartfren.getRewards(auth.session.sessionId, {
+      page: url.searchParams.get('page'), pageSize: url.searchParams.get('pageSize'),
+      categoryId: url.searchParams.get('categoryId'),
+    });
+    sendJson(res, 200, { ok: true, ...data }, authHeaders(auth));
+  }
+  async function handleRewardDetail(req, res, id) {
+    const auth = await requireLogin(req, res); if (!auth) return;
+    if (!/^\d{1,12}$/.test(id)) return sendError(res, 400, 'Hadiah tidak valid.');
+    const detail = await smartfren.getRewardDetail(auth.session.sessionId, Number(id));
+    sendJson(res, 200, { ok: true, reward: detail }, authHeaders(auth));
+  }
+  async function handleRewardRedeem(req, res, id) {
+    const auth = await requireLogin(req, res); if (!auth) return;
+    const body = await readJsonBody(req);
+    if (body.confirm !== true) return sendError(res, 400, 'Konfirmasi penukaran poin wajib.');
+    if (!/^\d{1,12}$/.test(id)) return sendError(res, 400, 'Hadiah tidak valid.');
+    const result = await smartfren.redeemReward(auth.session.sessionId, Number(id));
+    sendJson(res, 200, { ok: true, ...result }, authHeaders(auth));
+  }
+  async function handleDaily(req, res) {
+    const auth = await requireLogin(req, res); if (!auth) return;
+    const daily = await smartfren.getDailyCheckIn(auth.session.sessionId);
+    sendJson(res, 200, { ok: true, daily }, authHeaders(auth));
+  }
+  async function handleDailyClaim(req, res) {
+    const auth = await requireLogin(req, res); if (!auth) return;
+    const body = await readJsonBody(req);
+    if (body.confirm !== true) return sendError(res, 400, 'Konfirmasi klaim wajib.');
+    const result = await smartfren.claimDailyCheckIn(auth.session.sessionId);
+    sendJson(res, 200, { ok: true, ...result }, authHeaders(auth));
+  }
+  async function handleHistory(req, res, url) {
+    const auth = await requireLogin(req, res); if (!auth) return;
+    const data = await smartfren.getHistory(auth.session.sessionId);
+    const filter = String(url.searchParams.get('filter') || 'semua').toLowerCase();
+    const match = (item) => {
+      const hay = `${item.title} ${item.subtitle} ${item.type}`.toLowerCase();
+      if (filter === 'paket') return /paket|unlimited|kuota/.test(hay);
+      if (filter === 'pulsa') return /pulsa|saldo|top.?up/.test(hay);
+      if (filter === 'poin') return /poin|point|reward|hadiah/.test(hay);
+      if (filter === 'lainnya') return !/paket|unlimited|kuota|pulsa|saldo|poin|point|reward/.test(hay);
+      return true;
+    };
+    sendJson(res, 200, { ok: true, items: data.items.filter(match) }, authHeaders(auth));
+  }
+  async function requireAdmin(req, res) {
+    const auth = await requireLogin(req, res); if (!auth) return null;
+    if (!auth.isAdmin) { sendError(res, 403, 'Hanya admin.'); return null; }
+    return auth;
+  }
+  async function handleAdminSkus(req, res) {
+    const auth = await requireAdmin(req, res); if (!auth) return;
+    sendJson(res, 200, { ok: true, items: effectiveSkus().map((sku) => ({ ...publicSku(sku, adminFee), purchaseModes: sku.purchaseModes || '' })) }, authHeaders(auth));
+  }
+  async function handleAdminSkuUpsert(req, res, codeParam) {
+    const auth = await requireAdmin(req, res); if (!auth) return;
+    const body = await readJsonBody(req);
+    const existing = effectiveByCode(codeParam || body.code) || {};
+    const clean = cleanSku({ ...body, code: codeParam || body.code }, existing);
+    if (isAdminOnlyCode(clean.code) && Number(existing.price) && clean.price !== Number(existing.price)) {
+      // Harga paket khusus admin mengikuti katalog/server; admin tetap boleh ubah tampilan lain.
+    }
+    skuStore.upsert(clean);
+    sendJson(res, 200, { ok: true, item: publicSku(effectiveByCode(clean.code), adminFee) }, authHeaders(auth));
+  }
+  async function handleAdminSkuDelete(req, res, code) {
+    const auth = await requireAdmin(req, res); if (!auth) return;
+    if (isAdminOnlyCode(code)) return sendError(res, 400, 'Paket khusus admin tidak boleh dihapus.');
+    skuStore.remove(code);
+    sendJson(res, 200, { ok: true }, authHeaders(auth));
+  }
+  async function handleAdminHot(req, res) {
+    const auth = await requireAdmin(req, res); if (!auth) return;
+    const body = await readJsonBody(req);
+    const codes = Array.isArray(body.codes) ? body.codes : [];
+    const valid = codes.filter((c) => effectiveByCode(c));
+    const saved = skuStore.setHotOrder(valid);
+    sendJson(res, 200, { ok: true, hotOrder: saved }, authHeaders(auth));
   }
 
   /* -------- static -------- */
@@ -931,6 +1043,25 @@ function createServer(options = {}) {
         return await handlePackageDetail(req, res, code);
       }
       if (pathname === '/api/admin/sku' && req.method === 'POST') return await handleAdminSku(req, res);
+      if (pathname === '/api/rewards' && req.method === 'GET') return await handleRewards(req, res, url);
+      if (pathname === '/api/rewards/daily' && req.method === 'GET') return await handleDaily(req, res);
+      if (pathname === '/api/rewards/daily/claim' && req.method === 'POST') return await handleDailyClaim(req, res);
+      if (pathname.startsWith('/api/rewards/') && pathname.endsWith('/redeem') && req.method === 'POST') {
+        return await handleRewardRedeem(req, res, decodeURIComponent(pathname.slice('/api/rewards/'.length, -'/redeem'.length)));
+      }
+      if (pathname.startsWith('/api/rewards/') && req.method === 'GET') {
+        return await handleRewardDetail(req, res, decodeURIComponent(pathname.slice('/api/rewards/'.length)));
+      }
+      if (pathname === '/api/history' && req.method === 'GET') return await handleHistory(req, res, url);
+      if (pathname === '/api/admin/skus' && req.method === 'GET') return await handleAdminSkus(req, res);
+      if (pathname === '/api/admin/skus' && req.method === 'POST') return await handleAdminSkuUpsert(req, res, null);
+      if (pathname === '/api/admin/hot' && req.method === 'PUT') return await handleAdminHot(req, res);
+      if (pathname.startsWith('/api/admin/skus/') && req.method === 'PUT') {
+        return await handleAdminSkuUpsert(req, res, decodeURIComponent(pathname.slice('/api/admin/skus/'.length)));
+      }
+      if (pathname.startsWith('/api/admin/skus/') && req.method === 'DELETE') {
+        return await handleAdminSkuDelete(req, res, decodeURIComponent(pathname.slice('/api/admin/skus/'.length)));
+      }
       if (pathname === '/api/buy/pulsa' && req.method === 'POST') return await handleBuyPulsa(req, res);
       if (pathname === '/api/buy/qris' && req.method === 'POST') return await handleBuyQris(req, res);
       if (pathname === '/api/buy/qris/status' && req.method === 'GET') {
@@ -974,6 +1105,7 @@ module.exports = {
   isAdminMdn,
   isAdminOnlyCode,
   visibleSkus,
+  isHiddenCode,
   ADMIN_ONLY_SKUS,
   DEFAULT_ADMIN_FEE,
   BOT_USERNAME,

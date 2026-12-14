@@ -65,6 +65,7 @@ async function api(path, options = {}) {
     const message = (data && data.error) || 'Terjadi kesalahan. Coba lagi.';
     const err = new Error(message);
     err.status = res.status;
+    err.raw = data && data.raw ? data.raw : null;
     throw err;
   }
   return data;
@@ -164,6 +165,14 @@ function renderMe() {
   $('acc-mdn').textContent = me.mdn || '-';
   $('acc-admin').classList.toggle('hidden', !me.isAdmin);
   $('tab-admin').classList.toggle('hidden', !me.isAdmin);
+  ['tab-poin','tab-riwayat','tab-akun'].forEach((id) => $(id).classList.remove('hidden'));
+  $('acc-points').textContent = me.points ? Number(me.points.points).toLocaleString('id-ID') + ' poin' : '-';
+  $('acc-tier').textContent = (me.points && me.points.tier) || '-';
+  $('acc-offer').textContent = me.offerName || '-';
+  renderGrid($('grid-recommended'), me.recommended || []);
+  $('acc-activity').innerHTML = (me.recentActivity || []).length ? me.recentActivity.map(historyRow).join('') : 'Belum ada aktivitas.';
+  $('account-detail').innerHTML = '<div class="detail-rows">' +
+    [['Nomor', me.mdn], ['Status', me.statusLabel], ['Masa aktif sampai', me.validUntil], ['Pulsa', formatRp(me.balance)], ['SmartPoin', me.points ? me.points.points + ' poin' : '-'], ['Level', (me.points && me.points.tier) || '-'], ['Jenis', me.isAdmin ? 'Admin' : 'Pengguna']].map((r) => '<div class="detail-row"><span>' + esc(r[0]) + '</span><span>' + esc(r[1] || '-') + '</span></div>').join('') + '</div>';
   $('acc-balance').textContent = formatRp(me.balance);
   $('acc-valid').textContent = me.validUntil || '-';
   $('acc-status').textContent = me.statusLabel || '-';
@@ -434,11 +443,14 @@ document.querySelectorAll('.tab').forEach((tab) => {
     tab.classList.add('active');
     moveTabIndicator();
     tab.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-    ['unlimited', 'hot', 'categories', 'search', 'admin'].forEach((name) => {
+    ['unlimited', 'hot', 'categories', 'allsku', 'search', 'poin', 'riwayat', 'akun', 'admin'].forEach((name) => {
       const panel = $('panel-' + name);
       const show = name === tab.dataset.tab;
       panel.classList.toggle('hidden', !show);
       if (show) {
+        if (name === 'allsku') loadAllSku().catch((e) => showAlert(e.message, 'error'));
+        if (name === 'poin') loadPoin().catch((e) => showAlert(e.message, 'error'));
+        if (name === 'riwayat') loadHistory().catch((e) => showAlert(e.message, 'error'));
         panel.classList.remove('panel-enter');
         void panel.offsetWidth;
         panel.classList.add('panel-enter');
@@ -868,7 +880,7 @@ function confirmPulsa() {
         '<svg viewBox="0 0 52 52"><circle class="check-circle" cx="26" cy="26" r="24"></circle>' +
         '<path class="check-mark" d="M14 27l8 8 16-17"></path></svg></div>' +
         '<h2 id="modal-title">Pembelian Berhasil</h2>' +
-        '<p>' + esc(data.message || 'Paket berhasil dibeli.') + '</p>' +
+        '<p>' + esc(data.message || 'Paket berhasil dibeli.') + '</p>' + rawPanel(data.raw) +
         '<button class="btn btn-primary btn-block" type="button" id="btn-done">Selesai</button>',
       );
       $('btn-done').addEventListener('click', closeModal);
@@ -877,7 +889,7 @@ function confirmPulsa() {
       openModal(
         '<h2 id="modal-title">Pembelian Gagal</h2>' +
         '<p class="muted">Server Smartfren menolak pembelian paket ' + esc(pkg.name) + '.</p>' +
-        '<p><strong>' + esc(err.message) + '</strong></p>' +
+        '<p><strong>' + esc(err.message) + '</strong></p>' + rawPanel(err.raw) +
         '<button class="btn btn-primary btn-block" type="button" id="btn-back-detail">Kembali ke Detail</button>' +
         '<button class="btn btn-ghost btn-block" type="button" id="btn-close-err">Tutup</button>',
       );
@@ -927,7 +939,7 @@ function renderQris(order, pkg) {
     '<p>' + esc(pkg.name) + '</p>' +
     '<div class="detail-price">' + formatRp(order.total) + '</div>' +
     '<div class="qr-wrap">' + qr +
-    '<div id="qr-status" class="qr-status">Menunggu pembayaran...</div>' +
+    '<div id="qr-status" class="qr-status">Menunggu pembayaran...</div>' + rawPanel(order.raw) + '<div id="qr-raw"></div>' +
     expiry +
     '<p class="muted small">Pindai kode QR di atas dengan aplikasi pembayaran apa pun. Halaman ini memeriksa status otomatis.</p>' +
     '<button class="btn btn-ghost btn-block" type="button" id="btn-qr-close">Tutup</button>' +
@@ -947,6 +959,7 @@ function renderQris(order, pkg) {
     }
     try {
       const data = await api('/api/buy/qris/status?reference=' + encodeURIComponent(order.reference));
+      const rawEl = $('qr-raw'); if (rawEl && data.raw) rawEl.innerHTML = rawPanel(data.raw);
       const el = $('qr-status');
       if (!el) {
         stopQrisPolling();
@@ -986,6 +999,7 @@ function showGuest() {
   $('btn-logout').classList.add('hidden');
   $('btn-login-nav').classList.remove('hidden');
   $('tab-admin').classList.add('hidden');
+  ['tab-poin','tab-riwayat','tab-akun'].forEach((id) => $(id).classList.add('hidden'));
   moveTabIndicator();
 }
 
@@ -1016,6 +1030,175 @@ async function enterApp() {
   await loadCatalog();
   moveTabIndicator();
 }
+
+
+/* ---------------- tema, panel respons, fitur panel ---------------- */
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  try { localStorage.setItem('arkaelPaketTheme', theme); } catch {}
+  $('btn-theme').textContent = theme === 'light' ? 'Tema Gelap' : 'Tema Terang';
+}
+function toggleTheme() { applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'); }
+$('btn-theme').addEventListener('click', toggleTheme);
+$('btn-theme-2').addEventListener('click', toggleTheme);
+try { applyTheme(localStorage.getItem('arkaelPaketTheme') === 'light' ? 'light' : 'dark'); } catch { applyTheme('dark'); }
+
+function rawPanel(raw) {
+  if (!raw) return '';
+  let text; try { text = JSON.stringify(raw, null, 2); } catch { return ''; }
+  return '<details class="raw-panel"><summary>Respons Smartfren</summary><pre>' + esc(text.slice(0, 6000)) + '</pre></details>';
+}
+function historyRow(item) {
+  const statusText = { success: 'Berhasil', failed: 'Gagal', pending: 'Diproses', unknown: 'Tanpa status' }[item.status] || 'Tanpa status';
+  return '<div class="history-row"><div><strong>' + esc(item.title) + '</strong><div class="muted small">' + esc(item.subtitle || '') + (item.date ? ' · ' + esc(item.date) : '') + '</div></div><div class="history-side">' + (item.amount !== null && item.amount !== undefined ? '<div>' + formatRp(item.amount) + '</div>' : '') + '<span class="status-chip is-' + esc(item.status) + '">' + statusText + '</span></div></div>';
+}
+const panelState = { allSkuPage: 0, allSkuPages: 1, allSkuQ: '', rewardPage: 1, rewardPages: 1, rewardCategory: '', rewardQ: '', rewards: [], historyFilter: 'semua' };
+async function loadAllSku() {
+  skeletonGrid($('grid-allsku'), 6);
+  const params = new URLSearchParams({ page: String(panelState.allSkuPage), perPage: '12' });
+  if (panelState.allSkuQ) params.set('q', panelState.allSkuQ);
+  const data = await api('/api/catalog?' + params);
+  panelState.allSkuPages = data.pages;
+  renderGrid($('grid-allsku'), data.items);
+  $('allsku-page').textContent = 'Halaman ' + (data.page + 1) + ' dari ' + data.pages + ' · ' + data.itemsTotal + ' paket';
+  $('btn-allsku-prev').disabled = data.page <= 0;
+  $('btn-allsku-next').disabled = data.page + 1 >= data.pages;
+}
+$('form-allsku-search').addEventListener('submit', (e) => { e.preventDefault(); panelState.allSkuQ = $('input-allsku').value.trim(); panelState.allSkuPage = 0; loadAllSku().catch((err) => showAlert(err.message, 'error')); });
+$('btn-allsku-prev').addEventListener('click', () => { panelState.allSkuPage = Math.max(0, panelState.allSkuPage - 1); loadAllSku(); });
+$('btn-allsku-next').addEventListener('click', () => { panelState.allSkuPage += 1; loadAllSku(); });
+
+async function loadDaily() {
+  try {
+    const data = await api('/api/rewards/daily');
+    const d = data.daily;
+    $('daily-message').textContent = d.message;
+    $('daily-days').innerHTML = (d.days || []).map((day) => '<div class="daily-day' + (day.checked ? ' checked' : '') + (day.current ? ' current' : '') + '"><strong>Hari ' + day.day + '</strong><span>' + day.points + ' poin</span>' + (day.rewardName ? '<span>' + esc(day.rewardName) + '</span>' : '') + (day.checked ? '<span>Sudah diklaim</span>' : '') + '</div>').join('');
+    $('btn-daily-claim').classList.toggle('hidden', !d.canClaim);
+  } catch (err) { $('daily-message').textContent = err.message; }
+}
+$('btn-daily-claim').addEventListener('click', () => {
+  openModal('<h2 id="modal-title">Klaim Poin Harian</h2><p>Klaim poin check-in hari ini?</p><button id="btn-confirm-daily" class="btn btn-primary btn-block" type="button">Ya, Klaim</button><button id="btn-cancel-daily" class="btn btn-ghost btn-block" type="button">Batal</button>');
+  $('btn-cancel-daily').addEventListener('click', closeModal);
+  $('btn-confirm-daily').addEventListener('click', async () => {
+    const btn = $('btn-confirm-daily'); setBusy(btn, true, 'Mengklaim...');
+    try {
+      const data = await api('/api/rewards/daily/claim', { method: 'POST', body: { confirm: true } });
+      openModal('<h2 id="modal-title">Klaim Berhasil</h2><p>' + esc(data.message) + '</p>' + rawPanel(data.raw) + '<button class="btn btn-primary btn-block" type="button" id="btn-done">Selesai</button>');
+      $('btn-done').addEventListener('click', closeModal);
+      loadPoin().catch(() => {}); loadMe().catch(() => {});
+    } catch (err) { showAlert(err.message, 'error'); closeModal(); }
+  });
+});
+function rewardCard(item, i) {
+  return '<button class="pkg-card reward-card" type="button" style="--i:' + Math.min(i, 11) + '" data-reward="' + item.id + '">' +
+    (item.image ? '<img class="reward-img" alt="" src="' + esc(item.image) + '" loading="lazy">' : '') +
+    '<div class="pkg-name">' + esc(item.name) + '</div><div class="pkg-badges"><span class="pkg-validity">' + esc(item.category) + '</span></div>' +
+    '<div class="pkg-price">' + Number(item.points).toLocaleString('id-ID') + ' poin</div>' +
+    '<span class="pkg-cta">' + (item.available ? 'Lihat Hadiah' : 'Tidak Tersedia') + '</span></button>';
+}
+async function loadPoin() {
+  loadDaily();
+  skeletonGrid($('grid-rewards'), 6);
+  const params = new URLSearchParams({ page: String(panelState.rewardPage), pageSize: '12' });
+  if (panelState.rewardCategory) params.set('categoryId', panelState.rewardCategory);
+  const data = await api('/api/rewards?' + params);
+  $('poin-balance').textContent = Number(data.points).toLocaleString('id-ID') + ' poin';
+  $('poin-tier').textContent = data.tier || '-';
+  let items = data.items || [];
+  if (panelState.rewardQ) items = items.filter((x) => x.name.toLowerCase().includes(panelState.rewardQ.toLowerCase()));
+  panelState.rewards = items; panelState.rewardPages = data.totalPages;
+  $('grid-rewards').innerHTML = items.length ? items.map(rewardCard).join('') : '<p class="muted">Tidak ada hadiah.</p>';
+  $('grid-rewards').querySelectorAll('[data-reward]').forEach((el) => el.addEventListener('click', () => openReward(el.dataset.reward)));
+  $('reward-page').textContent = 'Halaman ' + data.page + ' dari ' + data.totalPages + ' · ' + data.total + ' hadiah';
+  $('btn-reward-prev').disabled = data.page <= 1;
+  $('btn-reward-next').disabled = data.page >= data.totalPages;
+  const chips = [{ id: '', name: 'Semua' }, ...(data.categories || [])];
+  $('chips-reward').innerHTML = chips.map((c) => '<button class="chip' + (String(panelState.rewardCategory) === String(c.id) ? ' active' : '') + '" type="button" data-cat="' + c.id + '">' + esc(c.name) + '</button>').join('');
+  $('chips-reward').querySelectorAll('.chip').forEach((chip) => chip.addEventListener('click', () => { panelState.rewardCategory = chip.dataset.cat; panelState.rewardPage = 1; loadPoin(); }));
+}
+$('form-reward-search').addEventListener('submit', (e) => { e.preventDefault(); panelState.rewardQ = $('input-reward').value.trim(); loadPoin().catch((err) => showAlert(err.message, 'error')); });
+$('btn-reward-prev').addEventListener('click', () => { panelState.rewardPage = Math.max(1, panelState.rewardPage - 1); loadPoin(); });
+$('btn-reward-next').addEventListener('click', () => { panelState.rewardPage += 1; loadPoin(); });
+async function openReward(id) {
+  openModal(DETAIL_LOADING);
+  try {
+    const data = await api('/api/rewards/' + encodeURIComponent(id));
+    const r = data.reward;
+    openModal('<h2 id="modal-title">' + esc(r.name) + '</h2>' + (r.image ? '<img class="reward-img-large" alt="" src="' + esc(r.image) + '">' : '') +
+      '<div class="detail-price">' + Number(r.points).toLocaleString('id-ID') + ' poin</div>' +
+      '<p class="muted">Poin kamu: ' + Number(r.pointsBalance || 0).toLocaleString('id-ID') + '</p>' +
+      (r.description ? '<p>' + esc(r.description) + '</p>' : '') +
+      (r.instruction ? '<h3>Cara Pakai</h3><p class="muted">' + esc(r.instruction) + '</p>' : '') +
+      (r.terms ? '<h3>Syarat dan Ketentuan</h3><p class="muted">' + esc(r.terms) + '</p>' : '') +
+      (r.eligible ? '<button id="btn-redeem" class="btn btn-primary btn-block" type="button">Tukar ' + Number(r.points).toLocaleString('id-ID') + ' Poin</button>'
+        : '<p class="pay-note">' + esc(r.reason || 'Hadiah belum bisa ditukar.') + '</p>'));
+    const btn = $('btn-redeem');
+    if (btn) btn.addEventListener('click', () => confirmRedeem(r));
+  } catch (err) { openModal('<h2 id="modal-title">Gagal Memuat Hadiah</h2><p class="muted">' + esc(err.message) + '</p>'); }
+}
+function confirmRedeem(r) {
+  openModal('<h2 id="modal-title">Konfirmasi Tukar Poin</h2><p>Poin kamu akan berkurang <strong>' + Number(r.points).toLocaleString('id-ID') + ' poin</strong> untuk <strong>' + esc(r.name) + '</strong>. Penukaran tidak bisa dibatalkan. Lanjutkan?</p>' +
+    '<button id="btn-confirm-redeem" class="btn btn-primary btn-block" type="button">Ya, Tukar Poin</button><button id="btn-cancel-redeem" class="btn btn-ghost btn-block" type="button">Batal</button>');
+  $('btn-cancel-redeem').addEventListener('click', () => openReward(r.id));
+  $('btn-confirm-redeem').addEventListener('click', async () => {
+    const btn = $('btn-confirm-redeem'); setBusy(btn, true, 'Menukar...');
+    try {
+      const data = await api('/api/rewards/' + r.id + '/redeem', { method: 'POST', body: { confirm: true } });
+      const vouchers = (data.vouchers || []).map((v) => '<div class="admin-fee-code">' + esc(v.code || v.label) + '</div>').join('');
+      openModal('<h2 id="modal-title">Penukaran Berhasil</h2><p>' + esc(data.message) + '</p>' + vouchers +
+        (data.pointsRemaining !== null && data.pointsRemaining !== undefined ? '<p class="muted">Sisa poin: ' + Number(data.pointsRemaining).toLocaleString('id-ID') + '</p>' : '') +
+        rawPanel(data.raw) + '<button class="btn btn-primary btn-block" type="button" id="btn-done">Selesai</button>');
+      $('btn-done').addEventListener('click', closeModal);
+      loadPoin().catch(() => {}); loadMe().catch(() => {});
+    } catch (err) { openModal('<h2 id="modal-title">Penukaran Gagal</h2><p><strong>' + esc(err.message) + '</strong></p>' + rawPanel(err.raw)); }
+  });
+}
+async function loadHistory() {
+  $('history-list').textContent = 'Memuat riwayat...';
+  const data = await api('/api/history?filter=' + encodeURIComponent(panelState.historyFilter));
+  $('history-list').innerHTML = data.items.length ? data.items.map(historyRow).join('') : 'Tidak ada transaksi pada filter ini.';
+}
+document.querySelectorAll('#chips-history .chip').forEach((chip) => chip.addEventListener('click', () => {
+  document.querySelectorAll('#chips-history .chip').forEach((c) => c.classList.remove('active'));
+  chip.classList.add('active'); panelState.historyFilter = chip.dataset.filter;
+  loadHistory().catch((e) => showAlert(e.message, 'error'));
+}));
+/* admin katalog */
+$('form-sku-edit').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const body = { code: $('sku-code').value.trim(), name: $('sku-name').value.trim(), price: Number($('sku-price').value),
+    category: $('sku-category').value.trim(), subcategory: $('sku-subcategory').value.trim(),
+    validity: $('sku-validity').value.trim(), quota: $('sku-quota').value.trim(), hotRank: Number($('sku-hot').value) || 0 };
+  try { await api('/api/admin/skus', { method: 'POST', body }); showAlert('SKU tersimpan dan langsung tampil di katalog.', 'success'); loadCatalog(); }
+  catch (err) { showAlert(err.message, 'error'); }
+});
+$('form-hot').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const codes = $('input-hot').value.split(',').map((x) => x.trim()).filter(Boolean);
+  try { await api('/api/admin/hot', { method: 'PUT', body: { codes } }); showAlert('Urutan Hot SKU tersimpan.', 'success'); loadCatalog(); }
+  catch (err) { showAlert(err.message, 'error'); }
+});
+$('btn-admin-list').addEventListener('click', async () => {
+  try {
+    const data = await api('/api/admin/skus');
+    const q = $('input-admin-list').value.trim().toLowerCase();
+    const items = data.items.filter((x) => !q || (x.name + ' ' + x.code).toLowerCase().includes(q)).slice(0, 50);
+    $('admin-sku-list').innerHTML = items.map((x) => '<div class="history-row"><div><strong>' + esc(x.name) + '</strong><div class="muted small">' + esc(x.code) + ' · ' + formatRp(x.price) + (x.hotRank ? ' · Hot ' + x.hotRank : '') + '</div></div><div><button class="btn btn-ghost btn-pill" type="button" data-edit="' + esc(x.code) + '">Ubah</button> <button class="btn btn-ghost btn-pill" type="button" data-del="' + esc(x.code) + '">Hapus</button></div></div>').join('') || 'Tidak ada SKU.';
+    $('admin-sku-list').querySelectorAll('[data-edit]').forEach((b) => b.addEventListener('click', () => {
+      const x = items.find((i) => i.code === b.dataset.edit);
+      $('sku-code').value = x.code; $('sku-name').value = x.name; $('sku-price').value = x.price;
+      $('sku-category').value = x.category || ''; $('sku-subcategory').value = x.subcategory || '';
+      $('sku-validity').value = x.validity || ''; $('sku-quota').value = x.quota || ''; $('sku-hot').value = x.hotRank || 0;
+      $('sku-code').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }));
+    $('admin-sku-list').querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
+      if (!window.confirm('Hapus SKU ' + b.dataset.del + ' dari katalog?')) return;
+      try { await api('/api/admin/skus/' + encodeURIComponent(b.dataset.del), { method: 'DELETE' }); showAlert('SKU dihapus dari katalog.', 'success'); $('btn-admin-list').click(); loadCatalog(); }
+      catch (err) { showAlert(err.message, 'error'); }
+    }));
+  } catch (err) { showAlert(err.message, 'error'); }
+});
 
 /* Deep link /?code=<SKU> dari bot Telegram: langsung buka detail paket. */
 let deepLinkHandled = false;

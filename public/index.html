@@ -34,6 +34,7 @@
     </nav>
     <div class="topbar-actions">
       <span class="online-pill"><span class="online-dot" aria-hidden="true"></span>Online</span>
+      <button id="btn-theme" class="btn btn-ghost btn-pill" type="button" aria-label="Ganti tema">Tema Terang</button>
       <button id="btn-login-nav" class="btn btn-primary btn-pill hidden" type="button">Masuk</button>
       <button id="btn-logout" class="btn btn-ghost btn-pill hidden" type="button">Keluar</button>
     </div>
@@ -103,7 +104,16 @@
           <div id="acc-status" class="account-value">-</div>
         </div>
       </div>
+      <div class="account-grid">
+        <div><div class="muted small">SmartPoin</div><div id="acc-points" class="account-value">-</div></div>
+        <div><div class="muted small">Level poin</div><div id="acc-tier" class="account-value">-</div></div>
+        <div><div class="muted small">Paket</div><div id="acc-offer" class="account-value">-</div></div>
+      </div>
       <div id="acc-active" class="active-plan"></div>
+      <h3>Paket untuk Kamu</h3>
+      <div id="grid-recommended" class="grid"></div>
+      <h3>Aktivitas Terakhir</h3>
+      <div id="acc-activity" class="list-box muted">Belum ada aktivitas.</div>
       <button id="btn-refresh" class="btn btn-ghost btn-pill" type="button">Perbarui</button>
     </div>
   </section>
@@ -116,11 +126,15 @@
     </div>
     <nav class="tabs" id="tabs" aria-label="Katalog paket">
       <span class="tab-indicator" id="tab-indicator" aria-hidden="true"></span>
-      <button class="tab active" data-tab="unlimited" type="button">Perpanjang Masa Aktif</button>
+      <button class="tab active" data-tab="unlimited" type="button">Beranda</button>
       <button class="tab" data-tab="hot" type="button">Hot SKU</button>
-      <button class="tab" data-tab="categories" type="button">Semua Kategori</button>
+      <button class="tab" data-tab="categories" type="button">Paket</button>
+      <button class="tab" data-tab="allsku" type="button">All SKU</button>
+      <button id="tab-poin" class="tab hidden" data-tab="poin" type="button">Poin</button>
+      <button id="tab-riwayat" class="tab hidden" data-tab="riwayat" type="button">Riwayat</button>
+      <button id="tab-akun" class="tab hidden" data-tab="akun" type="button">Akun</button>
       <button class="tab" data-tab="search" type="button">Cari Paket</button>
-      <button id="tab-admin" class="tab hidden" data-tab="admin" type="button">Kode SKU Manual</button>
+      <button id="tab-admin" class="tab hidden" data-tab="admin" type="button">Admin</button>
     </nav>
 
     <section id="panel-unlimited" class="panel">
@@ -154,6 +168,32 @@
       <button id="btn-more-search" class="btn btn-ghost btn-block hidden" type="button">Muat Lebih Banyak</button>
     </section>
 
+    <section id="panel-allsku" class="panel hidden">
+      <h3>All SKU</h3><p class="muted">Semua paket, 12 per halaman.</p>
+      <form id="form-allsku-search" class="search-row" autocomplete="off"><input id="input-allsku" type="search" placeholder="Cari nama atau kode SKU"><button class="btn btn-primary btn-pill" type="submit">Cari</button></form>
+      <div id="grid-allsku" class="grid"></div>
+      <div class="pager"><button id="btn-allsku-prev" class="btn btn-ghost btn-pill" type="button">Sebelumnya</button><span id="allsku-page" class="muted"></span><button id="btn-allsku-next" class="btn btn-ghost btn-pill" type="button">Berikutnya</button></div>
+    </section>
+    <section id="panel-poin" class="panel hidden">
+      <h3>Tukar Poin</h3>
+      <div class="card poin-head"><div><div class="muted small">Saldo SmartPoin</div><div id="poin-balance" class="account-value">-</div></div><div><div class="muted small">Level</div><div id="poin-tier" class="account-value">-</div></div></div>
+      <div class="card"><h3>Klaim Poin Harian</h3><p id="daily-message" class="muted">Memuat status check-in...</p><div id="daily-days" class="daily-days"></div><button id="btn-daily-claim" class="btn btn-primary btn-pill hidden" type="button">Klaim Poin Hari Ini</button></div>
+      <form id="form-reward-search" class="search-row" autocomplete="off"><input id="input-reward" type="search" placeholder="Cari hadiah"><button class="btn btn-primary btn-pill" type="submit">Cari</button></form>
+      <div id="chips-reward" class="chips"></div>
+      <div id="grid-rewards" class="grid"></div>
+      <div class="pager"><button id="btn-reward-prev" class="btn btn-ghost btn-pill" type="button">Sebelumnya</button><span id="reward-page" class="muted"></span><button id="btn-reward-next" class="btn btn-ghost btn-pill" type="button">Berikutnya</button></div>
+    </section>
+    <section id="panel-riwayat" class="panel hidden">
+      <h3>Riwayat Transaksi</h3>
+      <div class="chips" id="chips-history">
+        <button class="chip active" data-filter="semua" type="button">Semua</button><button class="chip" data-filter="paket" type="button">Paket</button><button class="chip" data-filter="pulsa" type="button">Pulsa</button><button class="chip" data-filter="poin" type="button">Poin</button><button class="chip" data-filter="lainnya" type="button">Lainnya</button>
+      </div>
+      <div id="history-list" class="list-box muted">Memuat riwayat...</div>
+    </section>
+    <section id="panel-akun" class="panel hidden">
+      <h3>Akun</h3><div id="account-detail" class="list-box muted">Masuk dulu untuk melihat akun.</div>
+      <div class="card"><h3>Pengaturan</h3><p class="muted">Tema tampilan bisa diganti lewat tombol Tema di atas. Bahasa: Indonesia.</p><button id="btn-theme-2" class="btn btn-ghost btn-pill" type="button">Ganti Tema</button></div>
+    </section>
     <section id="panel-admin" class="panel hidden">
       <h3>Kode SKU Manual</h3>
       <p class="muted">Khusus admin. Masukkan kode SKU persis, lalu beli dari detail paket.</p>
@@ -161,6 +201,20 @@
         <input id="input-admin-sku" type="text" placeholder="Kode SKU" autocapitalize="characters">
         <button class="btn btn-primary btn-pill" type="submit">Lihat Paket</button>
       </form>
+      <h3>Kelola Katalog SKU</h3>
+      <p class="muted">Tambah atau ubah SKU. Perubahan tersimpan di server dan langsung tampil di katalog.</p>
+      <form id="form-sku-edit" class="admin-form" autocomplete="off">
+        <input id="sku-code" placeholder="Kode SKU" required><input id="sku-name" placeholder="Nama paket" required>
+        <input id="sku-price" type="number" min="1" placeholder="Harga" required><input id="sku-category" placeholder="Kategori">
+        <input id="sku-subcategory" placeholder="Subkategori"><input id="sku-validity" placeholder="Masa berlaku">
+        <input id="sku-quota" placeholder="Kuota"><input id="sku-hot" type="number" min="0" max="99" placeholder="Hot rank (0 = bukan hot)">
+        <button class="btn btn-primary btn-pill" type="submit">Simpan SKU</button>
+      </form>
+      <div class="search-row"><input id="input-admin-list" type="search" placeholder="Cari SKU untuk diubah/dihapus"><button id="btn-admin-list" class="btn btn-ghost btn-pill" type="button">Muat Daftar</button></div>
+      <div id="admin-sku-list" class="list-box muted">Tekan Muat Daftar.</div>
+      <h3>Urutan Hot SKU</h3>
+      <p class="muted">Isi kode SKU dipisah koma, urutan pertama tampil paling depan.</p>
+      <form id="form-hot" class="search-row" autocomplete="off"><input id="input-hot" placeholder="Kode1, Kode2, Kode3"><button class="btn btn-primary btn-pill" type="submit">Simpan Urutan</button></form>
     </section>
   </section>
 

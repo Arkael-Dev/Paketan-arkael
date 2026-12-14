@@ -85,9 +85,15 @@ function stubSmartfren() {
         expiresAt: new Date(Date.now() + 15 * 60000).toISOString(),
       };
     },
-    async getPaymentStatus() {
-      return 'paid';
-    },
+    async getPaymentStatus() { return 'paid'; },
+    async getPaymentStatusDetail() { return { status: 'paid', raw: { status: 'paid', token: '[disembunyikan]' } }; },
+    async getRewardSummary() { return { points: 350, tier: 'Red Member' }; },
+    async getHistory() { return { items: [{ id: '1', title: 'Unlimited 5G', subtitle: '28 Hari', date: '2026-12-14', amount: 40000, status: 'success', type: 'paket' }] }; },
+    async getRewards() { return { points: 350, tier: 'Red', categories: [{ id: 1, name: 'Paket' }], items: [{ id: 9, name: 'Kuota 4GB', points: 35, category: 'Paket', image: null, available: true }], page: 1, pageSize: 12, total: 1, totalPages: 1 }; },
+    async getRewardDetail(session, id) { return { id, name: 'Kuota 4GB', points: 35, category: 'Paket', available: true, eligible: true, reason: null, description: 'Desc', terms: '', instruction: '', pointsBalance: 350 }; },
+    async redeemReward() { return { success: true, message: 'Berhasil', pointsRemaining: 315, vouchers: [] }; },
+    async getDailyCheckIn() { return { canClaim: true, claimedToday: false, active: true, day: 1, nextPoints: 50, message: 'Belum', days: [{ day: 1, points: 50, checked: false, current: true, rewardName: null }] }; },
+    async claimDailyCheckIn() { return { success: true, message: 'Check-in berhasil. +50 poin.', pointsAwarded: 50, pointsRemaining: 400, daily: { canClaim: false, claimedToday: true, days: [] } }; },
   };
 }
 
@@ -105,6 +111,7 @@ async function startServer(t, options = {}) {
     adminMdn: ADMIN_MDN,
     ordersFile: path.join(dir, 'orders.json'),
     qrisAdminImage: path.join(dir, 'qris-admin.png'),
+    skuStoreFile: path.join(dir, 'sku-overrides.json'),
     ...options,
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -166,7 +173,7 @@ test('health dan halaman utama', async (t) => {
   assert.equal(page.status, 200);
   const html = await page.text();
   assert.match(html, /Arkael/);
-  assert.match(html, /Perpanjang Masa Aktif/);
+  assert.match(html, /All SKU/);
 });
 
 test('static menolak path traversal', async (t) => {
