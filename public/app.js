@@ -604,10 +604,14 @@ function renderDetail(pkg, balance) {
     } else {
       pulsaButton = '<button id="btn-buy-pulsa" class="btn btn-block" type="button">Bayar Potong Pulsa</button>';
     }
+    // Paket khusus admin ditolak QRIS Smartfren (ER 10, terbukti live):
+    // jangan tawarkan QRIS, hanya potong pulsa.
     payArea =
       '<div id="pay-area">' +
       pulsaButton +
-      '<button id="btn-buy-qris" class="btn btn-primary btn-block" type="button">Bayar QRIS</button>' +
+      (pkg.adminOnly
+        ? '<p class="pay-note">Paket ini hanya bisa dibayar potong pulsa, QRIS Smartfren menolaknya.</p>'
+        : '<button id="btn-buy-qris" class="btn btn-primary btn-block" type="button">Bayar QRIS</button>') +
       '</div>';
   }
 
