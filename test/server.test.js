@@ -319,14 +319,57 @@ test('admin: SKU admin-only tampil, detail harga live, SKU manual, potong pulsa'
   assert.equal(pulsa.data.ok, true);
 });
 
-test('tanpa login: me dan beli ditolak 401', async (t) => {
+test('tanpa login: me dan beli ditolak 401, detail paket boleh dibaca tamu', async (t) => {
   const base = await startServer(t);
   assert.equal((await api(base, '/api/me')).status, 401);
   assert.equal(
     (await api(base, '/api/buy/qris', null, { method: 'POST', body: { code: 'NS8GB1D' } })).status,
     401,
   );
-  assert.equal((await api(base, '/api/package/NS8GB1D')).status, 401);
+  assert.equal(
+    (await api(base, '/api/buy/pulsa', null, { method: 'POST', body: { code: 'NS8GB1D' } })).status,
+    401,
+  );
+  assert.equal(
+    (await api(base, '/api/admin-fee/order', null, { method: 'POST', body: { code: ADMIN_SKU } })).status,
+    401,
+  );
+  const detail = await api(base, '/api/package/NS8GB1D');
+  assert.equal(detail.status, 200);
+  assert.equal(detail.data.loggedIn, false);
+  assert.equal(detail.data.isAdmin, false);
+  assert.equal(detail.data.balance, null);
+  assert.equal(detail.data.package.code, 'NS8GB1D');
+  // Tamu hanya data katalog: tidak ada sesi Smartfren untuk harga live.
+  assert.equal(detail.data.package.priceSource, 'catalog');
+});
+
+test('tamu: detail paket khusus admin terlihat berlabel biaya admin, kode asing 404', async (t) => {
+  const base = await startServer(t);
+  const detail = await api(base, '/api/package/' + ADMIN_SKU);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.data.package.adminOnly, true);
+  assert.equal(detail.data.package.adminFee, 5000);
+  assert.equal(detail.data.balance, null);
+  assert.equal((await api(base, '/api/package/KODEASING123')).status, 404);
+});
+
+test('homepage dan deep link /?code= memuat hero, logo, dan katalog tamu', async (t) => {
+  const base = await startServer(t);
+  for (const path of ['/', '/?code=' + ADMIN_SKU]) {
+    const res = await fetch(base + path);
+    assert.equal(res.status, 200);
+    const html = await res.text();
+    assert.match(html, /\/logo\.png/);
+    assert.match(html, /Tembak Paket Smartfren/);
+    assert.match(html, /PAKET SMARTFREN/);
+    assert.match(html, /id="katalog"/);
+    assert.match(html, /id="cara-beli"/);
+    assert.match(html, /t\.me\/unlimitedpaket_bot/);
+  }
+  const logo = await fetch(base + '/logo.png');
+  assert.equal(logo.status, 200);
+  assert.match(logo.headers.get('content-type') || '', /image\/png/);
 });
 
 test('rate limit OTP maks 3x per 10 menit', async (t) => {

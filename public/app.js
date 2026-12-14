@@ -150,12 +150,11 @@ $('btn-logout').addEventListener('click', async () => {
   }
   state.me = null;
   state.catalog = null;
-  $('view-app').classList.add('hidden');
-  $('view-login').classList.remove('hidden');
-  $('btn-logout').classList.add('hidden');
   $('form-verify').classList.add('hidden');
   $('input-otp').value = '';
   hideAlert();
+  showGuest();
+  loadCatalog().catch((err) => showAlert(err.message, 'error'));
 });
 
 /* ---------------- dashboard ---------------- */
@@ -234,6 +233,7 @@ function pkgCard(pkg, index) {
     '<div class="pkg-price">' + formatRp(pkg.price) + '</div>' +
     (meta.length ? '<div class="pkg-meta">' + meta.join('<br>') + '</div>' : '') +
     feeNote +
+    '<span class="pkg-cta">Lihat Detail</span>' +
     '</button>'
   );
 }
@@ -420,7 +420,7 @@ $('btn-more-search').addEventListener('click', async () => {
 function moveTabIndicator() {
   const indicator = $('tab-indicator');
   const active = document.querySelector('.tab.active');
-  if (!indicator || !active || $('view-app').classList.contains('hidden')) return;
+  if (!indicator || !active) return;
   indicator.style.width = active.offsetWidth + 'px';
   indicator.style.height = active.offsetHeight + 'px';
   indicator.style.transform =
@@ -477,12 +477,24 @@ function closeModal() {
   $('modal').classList.remove('modal-open');
   $('modal-body').innerHTML = '';
   state.detail = null;
+  try {
+    if (new URLSearchParams(window.location.search).get('code')) {
+      window.history.replaceState(null, '', '/');
+    }
+  } catch {
+    /* abaikan */
+  }
 }
 
 $('modal-close').addEventListener('click', closeModal);
 $('modal-backdrop').addEventListener('click', closeModal);
 
 async function openDetail(code) {
+  try {
+    window.history.replaceState(null, '', '/?code=' + encodeURIComponent(code));
+  } catch {
+    /* abaikan */
+  }
   openModal(DETAIL_LOADING);
   try {
     const data = await api('/api/package/' + encodeURIComponent(code));
@@ -560,9 +572,22 @@ function renderDetail(pkg, balance) {
       '" target="_blank" rel="noopener">Syarat &amp; Ketentuan</a></p>';
   }
 
-  const needsAdminFee = Boolean(pkg.adminOnly && !isAdmin);
+  const isGuest = !state.me;
+  const needsAdminFee = Boolean(pkg.adminOnly && !isAdmin && !isGuest);
   let payArea;
-  if (needsAdminFee) {
+  if (isGuest) {
+    // Tamu boleh melihat detail; membeli wajib masuk dulu.
+    payArea =
+      '<div id="pay-area">' +
+      (pkg.adminOnly
+        ? '<p class="pay-note">Paket khusus admin: ada biaya admin ' +
+          formatRp(pkg.adminFee || 5000) +
+          ' yang dibayar ke QRIS admin dan disetujui admin sebelum harga paket dipotong dari pulsa kamu.</p>'
+        : '') +
+      '<button id="btn-login-to-buy" class="btn btn-primary btn-block" type="button">Masuk untuk Beli</button>' +
+      '<p class="pay-note">Masuk pakai nomor Smartfren kamu dan kode OTP, lalu bayar pakai QRIS.</p>' +
+      '</div>';
+  } else if (needsAdminFee) {
     // Paket khusus admin untuk non-admin: alur biaya admin, bukan QRIS
     // Smartfren. Tombol potong pulsa muncul setelah order disetujui.
     payArea = '<div id="admin-fee-area">' + adminFeeIntroHtml(pkg) + '</div>';
@@ -601,6 +626,8 @@ function renderDetail(pkg, balance) {
     payArea,
   );
 
+  const btnLoginToBuy = $('btn-login-to-buy');
+  if (btnLoginToBuy) btnLoginToBuy.addEventListener('click', goToLogin);
   const btnPulsa = $('btn-buy-pulsa');
   if (btnPulsa) btnPulsa.addEventListener('click', confirmPulsa);
   const btnQris = $('btn-buy-qris');
@@ -939,29 +966,73 @@ function renderQris(order, pkg) {
   }, 4000);
 }
 
-/* ---------------- masuk aplikasi ---------------- */
+/* ---------------- masuk aplikasi / mode tamu ---------------- */
+
+function showGuest() {
+  $('view-hero').classList.remove('hidden');
+  $('view-login').classList.remove('hidden');
+  $('cara-beli').classList.remove('hidden');
+  $('view-app').classList.add('hidden');
+  $('btn-logout').classList.add('hidden');
+  $('btn-login-nav').classList.remove('hidden');
+  $('tab-admin').classList.add('hidden');
+  moveTabIndicator();
+}
+
+function goToLogin() {
+  closeModal();
+  showGuest();
+  $('view-login').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  window.setTimeout(() => $('input-mdn').focus({ preventScroll: true }), 450);
+}
+
+$('btn-login-nav').addEventListener('click', goToLogin);
 
 async function enterApp() {
   await loadMe();
+  $('view-hero').classList.add('hidden');
   $('view-login').classList.add('hidden');
+  $('cara-beli').classList.add('hidden');
   const viewApp = $('view-app');
   viewApp.classList.remove('hidden');
   viewApp.classList.remove('view-enter');
   void viewApp.offsetWidth;
   viewApp.classList.add('view-enter');
   $('btn-logout').classList.remove('hidden');
+  $('btn-login-nav').classList.add('hidden');
   hideAlert();
   moveTabIndicator();
   await loadCatalog();
   moveTabIndicator();
 }
 
+/* Deep link /?code=<SKU> dari bot Telegram: langsung buka detail paket. */
+let deepLinkHandled = false;
+function handleDeepLink() {
+  if (deepLinkHandled) return;
+  deepLinkHandled = true;
+  let code = '';
+  try {
+    code = new URLSearchParams(window.location.search).get('code') || '';
+  } catch {
+    code = '';
+  }
+  code = code.trim();
+  if (code && code.length <= 64) openDetail(code);
+}
+
 (async function init() {
   try {
     await enterApp();
   } catch {
-    $('view-login').classList.remove('hidden');
-    $('view-app').classList.add('hidden');
-    $('btn-logout').classList.add('hidden');
+    state.me = null;
+    showGuest();
+    try {
+      await loadCatalog();
+    } catch (err) {
+      showAlert(err.message, 'error');
+    }
+    moveTabIndicator();
   }
+  handleDeepLink();
 })();

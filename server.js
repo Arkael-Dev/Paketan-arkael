@@ -350,11 +350,15 @@ function createServer(options = {}) {
     return sku;
   }
 
-  /** Detail paket: harga live dari server, fallback harga katalog + flag. */
+  /**
+   * Detail paket: harga live dari server, fallback harga katalog + flag.
+   * auth boleh null (tamu): detail live butuh sesi Smartfren, jadi tamu
+   * hanya mendapat data katalog. Beli/order tetap wajib login.
+   */
   async function packageDetail(auth, code, catalogSku) {
     let live = null;
     try {
-      live = await smartfren.getPackageDetail(auth.session.sessionId, code);
+      if (auth) live = await smartfren.getPackageDetail(auth.session.sessionId, code);
     } catch (err) {
       console.log(`[package-detail] code=${code} live gagal: ${(err && err.message) || err}`);
       live = null;
@@ -545,19 +549,33 @@ function createServer(options = {}) {
   }
 
   async function handlePackageDetail(req, res, code) {
-    const auth = await requireAuth(req);
-    if (!auth) return sendError(res, 401, 'Masuk dulu dengan OTP untuk melihat detail paket.');
+    // Detail boleh dibaca tamu (data katalog). Yang wajib login adalah
+    // beli dan order biaya admin, bukan melihat paketnya.
+    const auth = await requireAuth(req).catch(() => null);
     const sku = resolveCatalogSku(code);
     if (!sku) return sendError(res, 404, 'Paket tidak ditemukan.');
     const detail = await packageDetail(auth, sku.code, sku);
     let balance = null;
-    try {
-      balance = (await accountOf(auth)).balance;
-    } catch {
-      balance = null;
+    if (auth) {
+      try {
+        balance = (await accountOf(auth)).balance;
+      } catch {
+        balance = null;
+      }
     }
     const { productType, ...publicDetail } = detail;
-    sendJson(res, 200, { ok: true, package: publicDetail, balance, isAdmin: auth.isAdmin }, authHeaders(auth));
+    sendJson(
+      res,
+      200,
+      {
+        ok: true,
+        package: publicDetail,
+        balance,
+        isAdmin: Boolean(auth && auth.isAdmin),
+        loggedIn: Boolean(auth),
+      },
+      authHeaders(auth),
+    );
   }
 
   /** Input kode SKU manual — khusus admin. */
@@ -859,10 +877,26 @@ function createServer(options = {}) {
     fs.readFile(filePath, (err, data) => {
       if (err) return sendError(res, 404, 'Tidak ditemukan.');
       const type = MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
+      if (pathname === '/index.html') {
+        // Versi aset dari mtime file: browser/CDN yang men-cache CSS/JS lama
+        // langsung mengambil yang baru begitu file berubah di server.
+        let html = data.toString('utf8');
+        for (const asset of ['style.css', 'app.js']) {
+          let version = '';
+          try {
+            version = String(Math.floor(fs.statSync(path.join(PUBLIC_DIR, asset)).mtimeMs));
+          } catch {
+            version = '';
+          }
+          if (version) html = html.split(`/${asset}`).join(`/${asset}?v=${version}`);
+        }
+        data = Buffer.from(html, 'utf8');
+      }
+      const ext = path.extname(filePath).toLowerCase();
       res.writeHead(200, {
         'Content-Type': type,
         'Content-Length': data.length,
-        'Cache-Control': pathname === '/index.html' ? 'no-cache' : 'public, max-age=3600',
+        'Cache-Control': ['.html', '.css', '.js'].includes(ext) ? 'no-cache' : 'public, max-age=3600',
         'X-Content-Type-Options': 'nosniff',
         'X-Frame-Options': 'DENY',
         'Referrer-Policy': 'no-referrer',
