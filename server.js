@@ -318,7 +318,8 @@ function createServer(options = {}) {
     let live = null;
     try {
       live = await smartfren.getPackageDetail(auth.session.sessionId, code);
-    } catch {
+    } catch (err) {
+      console.log(`[package-detail] code=${code} live gagal: ${(err && err.message) || err}`);
       live = null;
     }
     if (!live && !catalogSku) {
@@ -575,6 +576,10 @@ function createServer(options = {}) {
         { code: detail.code, name: detail.name, price: detail.price, productType: detail.productType },
         account.locationName,
       );
+      console.log(
+        `[buy-pulsa] code=${detail.code} price=${detail.price} priceSource=${detail.priceSource} ` +
+          `success=${result.success} upstreamStatus=${result.status || '-'} message=${result.message || '-'}`,
+      );
       if (!result.success) {
         return sendError(res, 502, result.message || 'Pembelian tidak berhasil.');
       }
@@ -619,6 +624,10 @@ function createServer(options = {}) {
           account.locationName,
         );
       } catch (err) {
+        console.log(
+          `[buy-qris] code=${detail.code} price=${detail.price} priceSource=${detail.priceSource} ` +
+            `error=${(err && err.message) || err}`,
+        );
         return sendError(res, 502, friendlyBuyError(err, auth.isAdmin));
       }
       sendJson(

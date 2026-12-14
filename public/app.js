@@ -485,8 +485,15 @@ function confirmPulsa() {
       $('btn-done').addEventListener('click', closeModal);
       loadMe().catch(() => {});
     } catch (err) {
-      showAlert(err.message, 'error');
-      openDetail(pkg.code);
+      openModal(
+        '<h2 id="modal-title">Pembelian Gagal</h2>' +
+        '<p class="muted">Server Smartfren menolak pembelian paket ' + esc(pkg.name) + '.</p>' +
+        '<p><strong>' + esc(err.message) + '</strong></p>' +
+        '<button class="btn btn-primary btn-block" type="button" id="btn-back-detail">Kembali ke Detail</button>' +
+        '<button class="btn btn-ghost btn-block" type="button" id="btn-close-err">Tutup</button>',
+      );
+      $('btn-back-detail').addEventListener('click', () => openDetail(pkg.code));
+      $('btn-close-err').addEventListener('click', closeModal);
     }
   });
 }
@@ -500,8 +507,15 @@ async function buyQris() {
     const order = await api('/api/buy/qris', { method: 'POST', body: { code: pkg.code } });
     renderQris(order, pkg);
   } catch (err) {
-    showAlert(err.message, 'error');
-    setBusy(btn, false);
+    openModal(
+      '<h2 id="modal-title">QRIS Gagal Dibuat</h2>' +
+      '<p class="muted">Server Smartfren menolak QRIS untuk paket ' + esc(pkg.name) + '.</p>' +
+      '<p><strong>' + esc(err.message) + '</strong></p>' +
+      '<button class="btn btn-primary btn-block" type="button" id="btn-back-detail">Kembali ke Detail</button>' +
+      '<button class="btn btn-ghost btn-block" type="button" id="btn-close-err">Tutup</button>',
+    );
+    $('btn-back-detail').addEventListener('click', () => openDetail(pkg.code));
+    $('btn-close-err').addEventListener('click', closeModal);
   }
 }
 
