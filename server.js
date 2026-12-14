@@ -168,8 +168,13 @@ function publicSku(sku, adminFee) {
  * termasuk SKU khusus admin yang berlabel adminOnly + info biaya admin.
  * Yang terkunci adalah pembeliannya, bukan visibilitasnya.
  */
-function visibleSkus() {
-  return catalog.all();
+const HIDDEN_UNTIL = Date.parse('2026-12-21T00:00:00+07:00');
+function isHiddenCode(code) {
+  return Date.now() < HIDDEN_UNTIL && isAdminOnlyCode(code);
+}
+function visibleSkus(isAdmin) {
+  const all = catalog.all();
+  return isAdmin ? all : all.filter((sku) => !isHiddenCode(sku.code));
 }
 
 function hotFrom(visible) {
@@ -509,7 +514,7 @@ function createServer(options = {}) {
     // terkunci (lihat handler beli dan order biaya admin).
     const auth = await requireAuth(req).catch(() => null);
     const isAdmin = Boolean(auth && auth.isAdmin);
-    const visible = visibleSkus();
+    const visible = visibleSkus(isAdmin);
 
     const q = url.searchParams.get('q') || '';
     const category = url.searchParams.get('category') || '';
@@ -553,7 +558,7 @@ function createServer(options = {}) {
     // beli dan order biaya admin, bukan melihat paketnya.
     const auth = await requireAuth(req).catch(() => null);
     const sku = resolveCatalogSku(code);
-    if (!sku) return sendError(res, 404, 'Paket tidak ditemukan.');
+    if (!sku || (!auth?.isAdmin && isHiddenCode(sku.code))) return sendError(res, 404, 'Paket tidak ditemukan.');
     const detail = await packageDetail(auth, sku.code, sku);
     let balance = null;
     if (auth) {

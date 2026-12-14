@@ -186,7 +186,7 @@ test('static menolak path traversal', async (t) => {
   assert.equal(status, 404);
 });
 
-test('katalog tamu: hot 8, unlimited terurut, SKU admin terlihat berlabel', async (t) => {
+test('katalog tamu: hot 8, unlimited terurut, SKU admin tersembunyi sampai 21 Des', async (t) => {
   const base = await startServer(t);
   const { status, data } = await api(base, '/api/catalog');
   assert.equal(status, 200);
@@ -197,17 +197,14 @@ test('katalog tamu: hot 8, unlimited terurut, SKU admin terlihat berlabel', asyn
   assert.ok(data.unlimited.length >= 20);
   const prices = data.unlimited.map((p) => p.price);
   assert.deepEqual(prices, [...prices].sort((a, b) => a - b));
-  // SKU khusus admin sekarang terlihat semua, dengan info biaya admin.
+  // SKU khusus admin disembunyikan dari tamu sampai tes ulang 21 Des 2026.
   const adminSku = data.unlimited.find((p) => p.code === ADMIN_SKU);
-  assert.ok(adminSku, 'SKU khusus admin harus terlihat di katalog tamu');
-  assert.equal(adminSku.adminOnly, true);
-  assert.equal(adminSku.adminFee, 5000);
-  assert.ok(data.categories.some((c) => c.name === 'Package Detail'));
+  assert.equal(adminSku, undefined, 'SKU khusus admin harus tersembunyi di katalog tamu');
   // Paket reguler tidak punya biaya admin.
   assert.ok(data.unlimited.filter((p) => !p.adminOnly).every((p) => p.adminFee === null));
 });
 
-test('non-admin: SKU admin terlihat, beli terkunci biaya admin, SKU manual tetap admin', async (t) => {
+test('non-admin: SKU admin tersembunyi, beli terkunci biaya admin, SKU manual tetap admin', async (t) => {
   const base = await startServer(t);
   const { cookie, data: loginData } = await login(base, USER_MDN);
   assert.equal(loginData.isAdmin, false);
@@ -219,14 +216,10 @@ test('non-admin: SKU admin terlihat, beli terkunci biaya admin, SKU manual tetap
   assert.equal(me.data.validUntil, '2027-01-31');
 
   const catalogRes = await api(base, '/api/catalog?q=' + ADMIN_SKU, cookie);
-  assert.equal(catalogRes.data.itemsTotal, 1);
-  assert.equal(catalogRes.data.items[0].adminOnly, true);
-  assert.equal(catalogRes.data.items[0].adminFee, 5000);
+  assert.equal(catalogRes.data.itemsTotal, 0);
 
   const detail = await api(base, '/api/package/' + ADMIN_SKU, cookie);
-  assert.equal(detail.status, 200);
-  assert.equal(detail.data.package.adminOnly, true);
-  assert.equal(detail.data.package.adminFee, 5000);
+  assert.equal(detail.status, 404);
 
   // Paket reguler: potong pulsa tetap khusus admin.
   const pulsa = await api(base, '/api/buy/pulsa', cookie, {
@@ -344,13 +337,10 @@ test('tanpa login: me dan beli ditolak 401, detail paket boleh dibaca tamu', asy
   assert.equal(detail.data.package.priceSource, 'catalog');
 });
 
-test('tamu: detail paket khusus admin terlihat berlabel biaya admin, kode asing 404', async (t) => {
+test('tamu: detail paket khusus admin tersembunyi sampai 21 Des, kode asing 404', async (t) => {
   const base = await startServer(t);
   const detail = await api(base, '/api/package/' + ADMIN_SKU);
-  assert.equal(detail.status, 200);
-  assert.equal(detail.data.package.adminOnly, true);
-  assert.equal(detail.data.package.adminFee, 5000);
-  assert.equal(detail.data.balance, null);
+  assert.equal(detail.status, 404);
   assert.equal((await api(base, '/api/package/KODEASING123')).status, 404);
 });
 
