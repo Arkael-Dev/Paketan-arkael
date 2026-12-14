@@ -211,15 +211,21 @@ $('btn-refresh').addEventListener('click', async () => {
 
 function pkgCard(pkg, index) {
   const meta = [];
-  if (pkg.validity) meta.push('Masa berlaku ' + esc(pkg.validity));
-  if (pkg.quota) meta.push(esc(pkg.quota));
+  const quota =
+    pkg.quota ||
+    (Array.isArray(pkg.benefits) && pkg.benefits[0] ? pkg.benefits[0].value : '');
+  if (quota) meta.push(esc(quota));
+  const badges =
+    (pkg.validity ? '<span class="pkg-validity">' + esc(pkg.validity) + '</span>' : '') +
+    (pkg.adminOnly ? '<span class="pkg-tag">Khusus Admin</span>' : '');
   return (
-    '<button class="pkg-card" type="button" style="--i:' + Math.min(index || 0, 11) +
+    '<button class="pkg-card' + (pkg.adminOnly ? ' pkg-card-admin' : '') +
+    '" type="button" style="--i:' + Math.min(index || 0, 11) +
     '" data-code="' + esc(pkg.code) + '">' +
     '<div class="pkg-name">' + esc(pkg.name) + '</div>' +
+    (badges ? '<div class="pkg-badges">' + badges + '</div>' : '') +
     '<div class="pkg-price">' + formatRp(pkg.price) + '</div>' +
     (meta.length ? '<div class="pkg-meta">' + meta.join('<br>') + '</div>' : '') +
-    (pkg.adminOnly ? '<span class="pkg-tag">Khusus Admin</span>' : '') +
     '</button>'
   );
 }
@@ -499,7 +505,10 @@ function renderDetail(pkg, balance) {
     rows.push(['Kategori', esc(pkg.category) + (pkg.subcategory ? ' / ' + esc(pkg.subcategory) : '')]);
   }
   if (pkg.validity) rows.push(['Masa berlaku', esc(pkg.validity)]);
-  if (pkg.quota) rows.push(['Kuota', esc(pkg.quota)]);
+  const quota =
+    pkg.quota ||
+    (Array.isArray(pkg.benefits) && pkg.benefits[0] ? pkg.benefits[0].value : '');
+  if (quota) rows.push(['Kuota', esc(quota)]);
   if (balance !== null && balance !== undefined) {
     rows.push(['Pulsa kamu', formatRp(balance)]);
     rows.push(['Pulsa sesudah beli', formatRp(Math.max(0, balance - pkg.price))]);
@@ -508,6 +517,39 @@ function renderDetail(pkg, balance) {
   const priceNote = pkg.priceSource === 'catalog'
     ? '<p class="pay-note">Harga dari katalog; harga server bisa berbeda saat checkout.</p>'
     : '';
+
+  const benefits = Array.isArray(pkg.benefits)
+    ? pkg.benefits.filter((benefit) => benefit && benefit.label && benefit.value)
+    : [];
+  let packageInfo = '';
+  if (pkg.description) {
+    packageInfo += '<p class="detail-description">' + esc(pkg.description) + '</p>';
+  }
+  if (benefits.length) {
+    packageInfo +=
+      '<div class="detail-benefits"><h3>Benefit Paket</h3><ul>' +
+      benefits
+        .map(
+          (benefit) =>
+            '<li><span>' + esc(benefit.label) + '</span><strong>' +
+            esc(benefit.value) + '</strong></li>',
+        )
+        .join('') +
+      '</ul></div>';
+  }
+  if (!pkg.description && !benefits.length) {
+    packageInfo +=
+      '<p class="detail-info-note">Deskripsi lengkap paket tidak tersedia dari server Smartfren saat ini.</p>';
+  }
+  if (pkg.recurring) {
+    packageInfo +=
+      '<p class="detail-recurring">Paket ini berlangganan otomatis. Periksa syaratnya sebelum membeli.</p>';
+  }
+  if (pkg.tncUrl && /^https?:\/\//i.test(pkg.tncUrl)) {
+    packageInfo +=
+      '<p class="detail-tnc"><a href="' + esc(pkg.tncUrl) +
+      '" target="_blank" rel="noopener">Syarat &amp; Ketentuan</a></p>';
+  }
 
   let pulsaButton;
   if (!isAdmin) {
@@ -525,8 +567,12 @@ function renderDetail(pkg, balance) {
   openModal(
     '<h2 id="modal-title">' + esc(pkg.name) + '</h2>' +
     (pkg.adminOnly ? '<span class="pkg-tag">Khusus Admin</span>' : '') +
+    (pkg.validity
+      ? '<div class="detail-validity">Masa berlaku <strong>' + esc(pkg.validity) + '</strong></div>'
+      : '') +
     '<div class="detail-price">' + formatRp(pkg.price) + '</div>' +
     priceNote +
+    packageInfo +
     '<div class="detail-rows">' +
     rows.map((r) => '<div class="detail-row"><span>' + r[0] + '</span><span>' + r[1] + '</span></div>').join('') +
     '</div>' +
@@ -546,10 +592,15 @@ function confirmPulsa() {
   if (!pkg) return;
   $('pay-area').innerHTML =
     '<div class="confirm-box">' +
+    '<div class="confirm-summary">' +
+    '<div class="confirm-name">' + esc(pkg.name) + '</div>' +
+    (pkg.validity ? '<div class="confirm-validity">' + esc(pkg.validity) + '</div>' : '') +
+    '<div class="confirm-price">' + formatRp(pkg.price) + '</div>' +
+    '</div>' +
     '<p>Pulsa kamu akan dipotong <strong>' + formatRp(pkg.price) + '</strong> untuk paket <strong>' +
     esc(pkg.name) + '</strong>. Lanjutkan?</p>' +
     '<button id="btn-confirm-pulsa" class="btn btn-primary btn-block" type="button">Ya, Potong Pulsa ' +
-    formatRp(pkg.price) + '</button>' +
+    formatRp(pkg.price) + (pkg.validity ? ' (' + esc(pkg.validity) + ')' : '') + '</button>' +
     '<button id="btn-cancel-pulsa" class="btn btn-ghost btn-block" type="button">Batal</button>' +
     '</div>';
   $('btn-cancel-pulsa').addEventListener('click', () => openDetail(pkg.code));

@@ -59,6 +59,13 @@ function stubSmartfren() {
         price: 39000,
         validity: '28 Hari',
         quota: 'Sepuasnya',
+        description: 'Deskripsi lengkap dari server Smartfren.',
+        benefits: [
+          { label: 'Internet', value: 'Sepuasnya' },
+          { label: 'Nelpon', value: 'Ke semua operator' },
+        ],
+        tncUrl: 'https://example.com/syarat',
+        recurring: true,
         productType: 'PACKAGE',
       };
     },
@@ -250,6 +257,13 @@ test('admin: SKU admin-only tampil, detail harga live, SKU manual, potong pulsa'
   assert.equal(detail.data.package.price, 39000); // harga live dari stub
   assert.equal(detail.data.package.catalogPrice, 40000);
   assert.equal(detail.data.package.priceSource, 'live');
+  assert.equal(detail.data.package.description, 'Deskripsi lengkap dari server Smartfren.');
+  assert.deepEqual(detail.data.package.benefits, [
+    { label: 'Internet', value: 'Sepuasnya' },
+    { label: 'Nelpon', value: 'Ke semua operator' },
+  ]);
+  assert.equal(detail.data.package.tncUrl, 'https://example.com/syarat');
+  assert.equal(detail.data.package.recurring, true);
   assert.equal(detail.data.balance, 100000);
 
   const manual = await api(base, '/api/admin/sku', cookie, {
@@ -291,4 +305,22 @@ test('rate limit OTP maks 3x per 10 menit', async (t) => {
     body: { mdn: USER_MDN },
   });
   assert.equal(fourth.status, 429);
+});
+
+test('detail fallback katalog: deskripsi dan benefit kosong, tidak dikarang', async (t) => {
+  const smartfren = {
+    ...stubSmartfren(),
+    async getPackageDetail() {
+      throw new Error('detail live tidak tersedia');
+    },
+  };
+  const base = await startServer(t, { smartfren });
+  const { cookie } = await login(base, ADMIN_MDN);
+  const detail = await api(base, '/api/package/' + ADMIN_SKU, cookie);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.data.package.priceSource, 'catalog');
+  assert.equal(detail.data.package.description, '');
+  assert.deepEqual(detail.data.package.benefits, []);
+  assert.equal(detail.data.package.tncUrl, null);
+  assert.equal(detail.data.package.recurring, false);
 });

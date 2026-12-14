@@ -337,6 +337,26 @@ function createServer(options = {}) {
       priceSource: live ? 'live' : 'catalog',
       validity: (live && live.validity) || (base && base.validity) || '',
       quota: (live && live.quota) || (base && base.quota) || '',
+      description: live && typeof live.description === 'string' ? live.description : '',
+      benefits:
+        live && Array.isArray(live.benefits)
+          ? live.benefits
+              .filter(
+                (benefit) =>
+                  benefit &&
+                  typeof benefit.label === 'string' &&
+                  typeof benefit.value === 'string' &&
+                  benefit.label &&
+                  benefit.value,
+              )
+              .slice(0, 6)
+              .map((benefit) => ({ label: benefit.label, value: benefit.value }))
+          : [],
+      tncUrl:
+        live && typeof live.tncUrl === 'string' && /^https?:\/\//i.test(live.tncUrl)
+          ? live.tncUrl
+          : null,
+      recurring: Boolean(live && live.recurring),
       canPayPulsa: base ? base.canPayPulsa : true,
       adminOnly: isAdminOnlyCode(code),
       productType: (live && live.productType) || 'PACKAGE',
@@ -684,7 +704,7 @@ function createServer(options = {}) {
         'X-Frame-Options': 'DENY',
         'Referrer-Policy': 'no-referrer',
         'Content-Security-Policy':
-          "default-src 'self'; img-src 'self' data: https:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+          "default-src 'self'; img-src 'self' data: https:; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
       });
       res.end(req.method === 'HEAD' ? undefined : data);
     });
