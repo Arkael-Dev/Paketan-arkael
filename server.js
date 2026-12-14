@@ -30,7 +30,7 @@ const catalog = require('./catalog');
 const { createOrdersStore } = require('./orders');
 
 /** SKU khusus admin: terlihat semua, beli terkunci biaya admin. */
-const ADMIN_ONLY_SKUS = ['UNL40K28D5G_CLM'];
+const ADMIN_ONLY_SKUS = ['UNL40K28D5G_CLM', 'UNL50K28D5G_CLM'];
 
 /** Biaya admin default untuk paket khusus admin (env ADMIN_FEE). */
 const DEFAULT_ADMIN_FEE = 5000;
