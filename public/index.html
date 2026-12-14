@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arkael Paket — Paket Smartfren</title>
+<meta name="description" content="Beli paket Smartfren: Unlimited, kuota nonstop, dan paket lainnya. Login OTP nomor Smartfren, bayar QRIS.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">A</span>
+    <span class="brand-text">Arkael <strong>Paket</strong></span>
+  </div>
+  <button id="btn-logout" class="btn btn-ghost hidden" type="button">Keluar</button>
+</header>
+
+<main class="container">
+  <div id="alert" class="alert hidden" role="alert"></div>
+
+  <!-- Login -->
+  <section id="view-login" class="card login-card">
+    <h1>Masuk dengan Nomor Smartfren</h1>
+    <p class="muted">Masukkan nomor Smartfren kamu, kami kirim kode OTP lewat SMS. Setelah masuk kamu bisa cek pulsa, masa aktif, dan beli paket.</p>
+    <form id="form-otp" autocomplete="off">
+      <label for="input-mdn">Nomor Smartfren</label>
+      <input id="input-mdn" name="mdn" type="tel" inputmode="tel" placeholder="0888xxxxxxx" required>
+      <button id="btn-otp" class="btn btn-primary btn-block" type="submit">Kirim Kode OTP</button>
+    </form>
+    <form id="form-verify" class="hidden" autocomplete="off">
+      <label for="input-otp">Kode OTP</label>
+      <input id="input-otp" name="otp" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Kode dari SMS" required>
+      <button id="btn-verify" class="btn btn-primary btn-block" type="submit">Masuk</button>
+      <button id="btn-otp-again" class="btn btn-ghost btn-block" type="button">Kirim Ulang OTP</button>
+    </form>
+  </section>
+
+  <!-- Aplikasi -->
+  <section id="view-app" class="hidden">
+    <div class="card account-card">
+      <div class="account-head">
+        <div>
+          <div class="muted small">Nomor kamu</div>
+          <div id="acc-mdn" class="account-mdn">-</div>
+        </div>
+        <span id="acc-admin" class="badge hidden">Admin</span>
+      </div>
+      <div class="account-grid">
+        <div>
+          <div class="muted small">Pulsa</div>
+          <div id="acc-balance" class="account-value">-</div>
+        </div>
+        <div>
+          <div class="muted small">Masa aktif sampai</div>
+          <div id="acc-valid" class="account-value">-</div>
+        </div>
+        <div>
+          <div class="muted small">Status</div>
+          <div id="acc-status" class="account-value">-</div>
+        </div>
+      </div>
+      <div id="acc-active" class="active-plan"></div>
+      <button id="btn-refresh" class="btn btn-ghost" type="button">Perbarui</button>
+    </div>
+
+    <nav class="tabs" aria-label="Katalog paket">
+      <button class="tab active" data-tab="unlimited" type="button">Perpanjang Masa Aktif</button>
+      <button class="tab" data-tab="hot" type="button">Hot SKU</button>
+      <button class="tab" data-tab="categories" type="button">Semua Kategori</button>
+      <button class="tab" data-tab="search" type="button">Cari Paket</button>
+      <button id="tab-admin" class="tab hidden" data-tab="admin" type="button">Kode SKU Manual</button>
+    </nav>
+
+    <section id="panel-unlimited" class="panel">
+      <h2>Paket Unlimited</h2>
+      <p class="muted">Pilihan paket Unlimited untuk memperpanjang masa aktif, termurah dulu. Ketuk paket untuk melihat detail dan membeli.</p>
+      <div id="grid-unlimited" class="grid"></div>
+    </section>
+
+    <section id="panel-hot" class="panel hidden">
+      <h2>Hot SKU</h2>
+      <p class="muted">Paket paling dicari.</p>
+      <div id="grid-hot" class="grid"></div>
+    </section>
+
+    <section id="panel-categories" class="panel hidden">
+      <h2>Semua Kategori</h2>
+      <div id="chips-category" class="chips"></div>
+      <div id="chips-subcategory" class="chips"></div>
+      <div id="grid-category" class="grid"></div>
+      <button id="btn-more-category" class="btn btn-ghost btn-block hidden" type="button">Muat Lebih Banyak</button>
+    </section>
+
+    <section id="panel-search" class="panel hidden">
+      <h2>Cari Paket</h2>
+      <form id="form-search" class="search-row" autocomplete="off">
+        <input id="input-search" type="search" placeholder="Nama paket, misalnya unlimited 28 hari">
+        <button class="btn btn-primary" type="submit">Cari</button>
+      </form>
+      <p id="search-info" class="muted"></p>
+      <div id="grid-search" class="grid"></div>
+      <button id="btn-more-search" class="btn btn-ghost btn-block hidden" type="button">Muat Lebih Banyak</button>
+    </section>
+
+    <section id="panel-admin" class="panel hidden">
+      <h2>Kode SKU Manual</h2>
+      <p class="muted">Khusus admin. Masukkan kode SKU persis, lalu beli dari detail paket.</p>
+      <form id="form-admin-sku" class="search-row" autocomplete="off">
+        <input id="input-admin-sku" type="text" placeholder="Kode SKU" autocapitalize="characters">
+        <button class="btn btn-primary" type="submit">Lihat Paket</button>
+      </form>
+    </section>
+  </section>
+</main>
+
+<!-- Detail paket -->
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+  <div class="modal-backdrop" id="modal-backdrop"></div>
+  <div class="modal-card">
+    <button id="modal-close" class="modal-close" type="button" aria-label="Tutup">&times;</button>
+    <div id="modal-body"></div>
+  </div>
+</div>
+
+<footer class="footer">
+  <p>Arkael Paket — layanan beli paket Smartfren. Harga final mengikuti server Smartfren saat checkout.</p>
+</footer>
+
+<script src="/app.js"></script>
+</body>
+</html>

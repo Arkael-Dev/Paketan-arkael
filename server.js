@@ -1,0 +1,738 @@
+'use strict';
+
+/**
+ * Arkael Paket — web jualan paket Smartfren (arkaelpaket.us.ci).
+ * Node >= 18, CommonJS, tanpa dependensi npm.
+ *
+ * Mekanisme: login OTP nomor Smartfren, katalog 196 SKU, checkout
+ * potong pulsa / QRIS Smartfren (Paggr). Inti API di smartfren.js,
+ * katalog di catalog.js + skus.json.
+ *
+ * Aturan admin (owner): admin dikenali dari env ADMIN_MDN.
+ * Hanya admin yang boleh potong pulsa, input kode SKU manual, dan
+ * melihat/membeli SKU di ADMIN_ONLY_SKUS. Penegakan di server;
+ * frontend hanya menyembunyikan menu.
+ */
+
+const http = require('node:http');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const defaultSmartfren = require('./smartfren');
+const catalog = require('./catalog');
+
+/** SKU yang hanya boleh dilihat & dibeli admin. Tambah di sini bila perlu. */
+const ADMIN_ONLY_SKUS = ['UNL40K28D5G_CLM'];
+
+const COOKIE_NAME = 'arkael_paket_session';
+const COOKIE_MAX_AGE = 7 * 24 * 60 * 60; // 7 hari
+const BODY_LIMIT = 16 * 1024;
+const OTP_LIMIT = 3;
+const OTP_WINDOW_MS = 10 * 60 * 1000;
+const PUBLIC_DIR = path.join(__dirname, 'public');
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+/* ---------------- sesi terenkripsi (cookie) ---------------- */
+
+function sessionKey(secret) {
+  return crypto.createHash('sha256').update(String(secret)).digest();
+}
+
+function encryptSession(session, secret) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', sessionKey(secret), iv);
+  const data = Buffer.concat([
+    cipher.update(JSON.stringify(session), 'utf8'),
+    cipher.final(),
+  ]);
+  const tag = cipher.getAuthTag();
+  return ['v1', iv.toString('base64url'), tag.toString('base64url'), data.toString('base64url')].join('.');
+}
+
+function decryptSession(value, secret) {
+  try {
+    const parts = String(value || '').split('.');
+    if (parts.length !== 4 || parts[0] !== 'v1') return null;
+    const iv = Buffer.from(parts[1], 'base64url');
+    const tag = Buffer.from(parts[2], 'base64url');
+    const data = Buffer.from(parts[3], 'base64url');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', sessionKey(secret), iv);
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+    const session = JSON.parse(plain);
+    if (!session || typeof session !== 'object' || !session.sessionId || !session.mdn) return null;
+    return session;
+  } catch {
+    return null;
+  }
+}
+
+function parseCookies(req) {
+  const out = {};
+  const header = req.headers.cookie || '';
+  for (const part of header.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const name = part.slice(0, eq).trim();
+    const value = part.slice(eq + 1).trim();
+    try {
+      out[name] = decodeURIComponent(value);
+    } catch {
+      out[name] = value;
+    }
+  }
+  return out;
+}
+
+function isHttps(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return proto === 'https' || Boolean(req.socket && req.socket.encrypted);
+}
+
+function sessionCookieHeader(req, value, maxAge) {
+  const attrs = [
+    `${COOKIE_NAME}=${encodeURIComponent(value)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${maxAge}`,
+  ];
+  if (isHttps(req)) attrs.push('Secure');
+  return attrs.join('; ');
+}
+
+/* ---------------- katalog + aturan admin ---------------- */
+
+function isAdminOnlyCode(code) {
+  const wanted = String(code || '').trim().toUpperCase();
+  return ADMIN_ONLY_SKUS.some((sku) => sku.toUpperCase() === wanted);
+}
+
+function isAdminMdn(mdn, adminMdn, smartfren) {
+  if (!adminMdn || !mdn) return false;
+  if (!smartfren.validateMdn(adminMdn)) return false;
+  return smartfren.normalizeMdn(mdn) === smartfren.normalizeMdn(adminMdn);
+}
+
+function publicSku(sku) {
+  return {
+    code: sku.code,
+    name: sku.name,
+    category: sku.category || '',
+    subcategory: sku.subcategory || '',
+    price: Number(sku.price) || 0,
+    validity: sku.validity || '',
+    quota: sku.quota || '',
+    hotRank: Number(sku.hotRank) || 0,
+    canPayPulsa: catalog.canPayPulsa(sku),
+    adminOnly: isAdminOnlyCode(sku.code),
+  };
+}
+
+/** Paket yang boleh dilihat pengguna ini (SKU admin-only disembunyikan). */
+function visibleSkus(isAdmin) {
+  const all = catalog.all();
+  return isAdmin ? all : all.filter((sku) => !isAdminOnlyCode(sku.code));
+}
+
+function hotFrom(visible) {
+  return visible
+    .filter((sku) => Number(sku.hotRank) > 0)
+    .sort((a, b) => Number(a.hotRank) - Number(b.hotRank));
+}
+
+function unlimitedFrom(visible) {
+  // visible sudah urut harga naik dari catalog.all()
+  return visible.filter(
+    (sku) =>
+      String(sku.name || '').toLowerCase().includes('unlimited') ||
+      String(sku.subcategory || '').toLowerCase() === 'unlimited',
+  );
+}
+
+function categoriesFrom(visible) {
+  const byCategory = new Map();
+  for (const sku of visible) {
+    const cat = sku.category || '';
+    if (!byCategory.has(cat)) byCategory.set(cat, new Map());
+    const subs = byCategory.get(cat);
+    const sub = sku.subcategory || '';
+    subs.set(sub, (subs.get(sub) || 0) + 1);
+  }
+  return [...byCategory.entries()]
+    .map(([name, subs]) => ({
+      name,
+      count: [...subs.values()].reduce((a, b) => a + b, 0),
+      subcategories: [...subs.entries()]
+        .map(([subName, count]) => ({ name: subName, count }))
+        .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'id')),
+    }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'id'));
+}
+
+function searchVisible(visible, keyword) {
+  const needle = String(keyword || '').trim().toLowerCase();
+  if (!needle) return [];
+  return visible.filter((sku) =>
+    [sku.name, sku.code, sku.category, sku.subcategory].some((field) =>
+      String(field || '').toLowerCase().includes(needle),
+    ),
+  );
+}
+
+/* ---------------- server ---------------- */
+
+function createServer(options = {}) {
+  const smartfren = options.smartfren || defaultSmartfren;
+  const adminMdn = options.adminMdn !== undefined ? options.adminMdn : process.env.ADMIN_MDN || '';
+  let sessionSecret = options.sessionSecret || process.env.SESSION_SECRET || '';
+  if (!sessionSecret) {
+    sessionSecret = crypto.randomBytes(32).toString('hex');
+    console.warn('SESSION_SECRET belum diisi; memakai kunci sementara (sesi hilang saat restart).');
+  }
+
+  const otpHits = new Map(); // "mdn|ip" -> [timestamp]
+  const buyLocks = new Set(); // mdn yang sedang proses beli
+
+  function clientIp(req) {
+    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    return forwarded || (req.socket && req.socket.remoteAddress) || '';
+  }
+
+  function sendJson(res, status, payload, extraHeaders = {}) {
+    const body = JSON.stringify(payload);
+    res.writeHead(status, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': Buffer.byteLength(body),
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
+      ...extraHeaders,
+    });
+    res.end(body);
+  }
+
+  function sendError(res, status, message, extraHeaders) {
+    sendJson(res, status, { ok: false, error: message }, extraHeaders);
+  }
+
+  function readJsonBody(req) {
+    return new Promise((resolve, reject) => {
+      const chunks = [];
+      let size = 0;
+      req.on('data', (chunk) => {
+        size += chunk.length;
+        if (size > BODY_LIMIT) {
+          reject(Object.assign(new Error('Data terlalu besar.'), { status: 413 }));
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8').trim();
+        if (!text) return resolve({});
+        try {
+          const parsed = JSON.parse(text);
+          resolve(parsed && typeof parsed === 'object' ? parsed : {});
+        } catch {
+          reject(Object.assign(new Error('Format data tidak valid.'), { status: 400 }));
+        }
+      });
+      req.on('error', reject);
+    });
+  }
+
+  function readSession(req) {
+    const cookies = parseCookies(req);
+    return decryptSession(cookies[COOKIE_NAME], sessionSecret);
+  }
+
+  /**
+   * Ambil sesi login + refresh otomatis bila hampir kedaluwarsa.
+   * Mengembalikan { session, isAdmin, cookieHeader|null } atau null.
+   */
+  async function requireAuth(req) {
+    const session = readSession(req);
+    if (!session) return null;
+    let current = session;
+    let cookieHeader = null;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const exp = Number(session.sessionExp) || 0;
+    if (exp && exp - nowSec < 120 && session.refreshToken) {
+      try {
+        const refreshed = await smartfren.refreshAuth(session.refreshToken, session.mdn);
+        current = {
+          mdn: refreshed.mdn || session.mdn,
+          refreshToken: refreshed.refreshToken || session.refreshToken,
+          sessionId: refreshed.sessionId,
+          sessionExp: refreshed.sessionExp,
+        };
+        cookieHeader = sessionCookieHeader(
+          req,
+          encryptSession(current, sessionSecret),
+          COOKIE_MAX_AGE,
+        );
+      } catch {
+        return null; // sesi benar-benar berakhir
+      }
+    }
+    return {
+      session: current,
+      isAdmin: isAdminMdn(current.mdn, adminMdn, smartfren),
+      cookieHeader,
+    };
+  }
+
+  function authHeaders(auth) {
+    return auth && auth.cookieHeader ? { 'Set-Cookie': auth.cookieHeader } : {};
+  }
+
+  /**
+   * Selesaikan paket yang akan ditampilkan/dibeli.
+   * - SKU admin-only untuk non-admin: null (diperlakukan 404, tidak bocor).
+   * - Kode di luar katalog hanya boleh lewat jalur manual admin.
+   */
+  function resolveCatalogSku(code, isAdmin) {
+    const sku = catalog.byCode(code);
+    if (!sku || !catalog.isBuyable(sku)) return null;
+    if (isAdminOnlyCode(sku.code) && !isAdmin) return null;
+    return sku;
+  }
+
+  /** Detail paket: harga live dari server, fallback harga katalog + flag. */
+  async function packageDetail(auth, code, catalogSku) {
+    let live = null;
+    try {
+      live = await smartfren.getPackageDetail(auth.session.sessionId, code);
+    } catch {
+      live = null;
+    }
+    if (!live && !catalogSku) {
+      throw Object.assign(new Error(`Paket dengan kode ${code} tidak ditemukan.`), { status: 404 });
+    }
+    const base = catalogSku ? publicSku(catalogSku) : null;
+    const price = live ? Number(live.price) || 0 : base.price;
+    return {
+      code: (live && live.code) || (base && base.code) || code,
+      name: (live && live.name) || (base && base.name) || code,
+      category: (base && base.category) || (live && live.category) || '',
+      subcategory: (base && base.subcategory) || (live && live.subcategory) || '',
+      price,
+      catalogPrice: base ? base.price : price,
+      priceSource: live ? 'live' : 'catalog',
+      validity: (live && live.validity) || (base && base.validity) || '',
+      quota: (live && live.quota) || (base && base.quota) || '',
+      canPayPulsa: base ? base.canPayPulsa : true,
+      adminOnly: isAdminOnlyCode(code),
+      productType: (live && live.productType) || 'PACKAGE',
+    };
+  }
+
+  async function accountOf(auth) {
+    return smartfren.getAccount(auth.session.sessionId, auth.session.mdn);
+  }
+
+  function friendlyBuyError(err, isAdmin) {
+    const message = (err && err.message) || 'Pembelian gagal.';
+    if (/ER\s*10|tidak tersedia/i.test(message)) {
+      return isAdmin
+        ? 'QRIS Smartfren menolak paket ini (ER 10), kemungkinan paket ini tidak bisa dibayar QRIS. Coba bayar potong pulsa.'
+        : 'QRIS Smartfren menolak paket ini (ER 10), kemungkinan paket ini tidak bisa dibayar QRIS.';
+    }
+    return message;
+  }
+
+  /* -------- handler API -------- */
+
+  async function handleOtp(req, res) {
+    const body = await readJsonBody(req);
+    const mdnRaw = String(body.mdn || '');
+    if (!smartfren.validateMdn(mdnRaw)) {
+      return sendError(res, 400, 'Nomor Smartfren tidak valid. Contoh: 0888xxxxxxx.');
+    }
+    const mdn = smartfren.normalizeMdn(mdnRaw);
+    const key = `${mdn}|${clientIp(req)}`;
+    const now = Date.now();
+    const hits = (otpHits.get(key) || []).filter((t) => now - t < OTP_WINDOW_MS);
+    if (hits.length >= OTP_LIMIT) {
+      return sendError(res, 429, 'Terlalu sering minta OTP. Coba lagi dalam 10 menit.');
+    }
+    hits.push(now);
+    otpHits.set(key, hits);
+    await smartfren.requestOtp(mdn);
+    sendJson(res, 200, { ok: true, message: 'Kode OTP dikirim ke nomor kamu.' });
+  }
+
+  async function handleVerify(req, res) {
+    const body = await readJsonBody(req);
+    const mdnRaw = String(body.mdn || '');
+    const otp = String(body.otp || '').trim();
+    if (!smartfren.validateMdn(mdnRaw)) {
+      return sendError(res, 400, 'Nomor Smartfren tidak valid.');
+    }
+    if (!/^\d{4,8}$/.test(otp)) {
+      return sendError(res, 400, 'Kode OTP harus 4-8 digit angka.');
+    }
+    const login = await smartfren.verifyOtp(mdnRaw, otp);
+    const session = {
+      mdn: smartfren.normalizeMdn(login.mdn || mdnRaw),
+      refreshToken: login.refreshToken,
+      sessionId: login.sessionId,
+      sessionExp: login.sessionExp,
+    };
+    const cookie = sessionCookieHeader(
+      req,
+      encryptSession(session, sessionSecret),
+      COOKIE_MAX_AGE,
+    );
+    sendJson(
+      res,
+      200,
+      { ok: true, mdn: session.mdn, isAdmin: isAdminMdn(session.mdn, adminMdn, smartfren) },
+      { 'Set-Cookie': cookie },
+    );
+  }
+
+  function handleLogout(req, res) {
+    sendJson(res, 200, { ok: true }, { 'Set-Cookie': sessionCookieHeader(req, '', 0) });
+  }
+
+  async function handleMe(req, res) {
+    const auth = await requireAuth(req);
+    if (!auth) {
+      return sendError(res, 401, 'Sesi berakhir. Masuk lagi dengan OTP.', {
+        'Set-Cookie': sessionCookieHeader(req, '', 0),
+      });
+    }
+    const [account, activePlan] = await Promise.all([
+      accountOf(auth),
+      smartfren.getActivePlan(auth.session.sessionId).catch(() => ({ packages: [], benefits: [] })),
+    ]);
+    sendJson(
+      res,
+      200,
+      {
+        ok: true,
+        mdn: smartfren.normalizeMdn(auth.session.mdn),
+        isAdmin: auth.isAdmin,
+        balance: account.balance,
+        validUntil: account.validUntil,
+        expDate: account.validUntil,
+        statusLabel: account.statusLabel,
+        offerName: account.offerName,
+        activePlan,
+      },
+      authHeaders(auth),
+    );
+  }
+
+  async function handleCatalog(req, res, url) {
+    // Katalog boleh dilihat tanpa login; yang login sebagai admin
+    // melihat SKU admin-only. Non-admin/tamu tidak pernah melihatnya.
+    const auth = await requireAuth(req).catch(() => null);
+    const isAdmin = Boolean(auth && auth.isAdmin);
+    const visible = visibleSkus(isAdmin);
+
+    const q = url.searchParams.get('q') || '';
+    const category = url.searchParams.get('category') || '';
+    const subcategory = url.searchParams.get('subcategory');
+    const page = Number(url.searchParams.get('page')) || 0;
+    const perPage = Math.min(60, Math.max(1, Number(url.searchParams.get('perPage')) || 24));
+
+    let items = visible;
+    if (q.trim()) items = searchVisible(visible, q);
+    else if (category) {
+      items = visible.filter(
+        (sku) =>
+          sku.category === category &&
+          (subcategory === null || (sku.subcategory || '') === subcategory),
+      );
+    }
+    const paged = catalog.paginate(items, page, perPage);
+
+    sendJson(
+      res,
+      200,
+      {
+        ok: true,
+        isAdmin,
+        total: visible.length,
+        hot: hotFrom(visible).map(publicSku),
+        unlimited: unlimitedFrom(visible).map(publicSku),
+        categories: categoriesFrom(visible),
+        items: paged.items.map(publicSku),
+        page: paged.page,
+        pages: paged.pages,
+        itemsTotal: paged.total,
+      },
+      authHeaders(auth),
+    );
+  }
+
+  async function handlePackageDetail(req, res, code) {
+    const auth = await requireAuth(req);
+    if (!auth) return sendError(res, 401, 'Masuk dulu dengan OTP untuk melihat detail paket.');
+    const sku = resolveCatalogSku(code, auth.isAdmin);
+    if (!sku) return sendError(res, 404, 'Paket tidak ditemukan.');
+    const detail = await packageDetail(auth, sku.code, sku);
+    let balance = null;
+    try {
+      balance = (await accountOf(auth)).balance;
+    } catch {
+      balance = null;
+    }
+    const { productType, ...publicDetail } = detail;
+    sendJson(res, 200, { ok: true, package: publicDetail, balance, isAdmin: auth.isAdmin }, authHeaders(auth));
+  }
+
+  /** Input kode SKU manual — khusus admin. */
+  async function handleAdminSku(req, res) {
+    const auth = await requireAuth(req);
+    if (!auth) return sendError(res, 401, 'Masuk dulu dengan OTP.');
+    if (!auth.isAdmin) {
+      return sendError(res, 403, 'Input kode SKU manual hanya untuk admin.');
+    }
+    const body = await readJsonBody(req);
+    const code = String(body.code || '').trim();
+    if (!code || code.length > 64) {
+      return sendError(res, 400, 'Kode SKU tidak valid.');
+    }
+    const sku = catalog.byCode(code);
+    const detail = await packageDetail(auth, code, sku && catalog.isBuyable(sku) ? sku : null);
+    let balance = null;
+    try {
+      balance = (await accountOf(auth)).balance;
+    } catch {
+      balance = null;
+    }
+    const { productType, ...publicDetail } = detail;
+    sendJson(res, 200, { ok: true, package: publicDetail, balance, isAdmin: true }, authHeaders(auth));
+  }
+
+  /**
+   * Siapkan pembelian: tentukan SKU yang sah untuk pengguna ini.
+   * Non-admin hanya boleh membeli dari katalog yang terlihat;
+   * admin boleh juga kode manual di luar katalog.
+   */
+  function resolveBuyTarget(code, isAdmin) {
+    const sku = catalog.byCode(code);
+    if (sku && isAdminOnlyCode(sku.code) && !isAdmin) return { errorStatus: 404 };
+    if (sku && catalog.isBuyable(sku)) return { catalogSku: sku, code: sku.code };
+    if (isAdmin && code) return { catalogSku: null, code };
+    return { errorStatus: 404 };
+  }
+
+  async function handleBuyPulsa(req, res) {
+    const auth = await requireAuth(req);
+    if (!auth) return sendError(res, 401, 'Masuk dulu dengan OTP.');
+    if (!auth.isAdmin) {
+      return sendError(
+        res,
+        403,
+        'Bayar potong pulsa hanya untuk admin. Silakan bayar pakai QRIS.',
+      );
+    }
+    const body = await readJsonBody(req);
+    const code = String(body.code || '').trim();
+    if (!code) return sendError(res, 400, 'Kode paket kosong.');
+    const target = resolveBuyTarget(code, auth.isAdmin);
+    if (target.errorStatus) return sendError(res, target.errorStatus, 'Paket tidak ditemukan.');
+
+    const lockKey = smartfren.normalizeMdn(auth.session.mdn);
+    if (buyLocks.has(lockKey)) {
+      return sendError(res, 409, 'Pembelian sebelumnya masih diproses. Tunggu sebentar.');
+    }
+    buyLocks.add(lockKey);
+    try {
+      const detail = await packageDetail(auth, target.code, target.catalogSku);
+      if (!detail.canPayPulsa) {
+        return sendError(res, 400, 'Paket ini tidak bisa dibayar potong pulsa.');
+      }
+      const account = await accountOf(auth);
+      if (account.balance < detail.price) {
+        return sendError(
+          res,
+          400,
+          `Pulsa tidak cukup. Harga paket ${smartfren.formatRp(detail.price)}, pulsa kamu ${smartfren.formatRp(account.balance)}.`,
+        );
+      }
+      const result = await smartfren.buyWithBalance(
+        auth.session.sessionId,
+        { code: detail.code, name: detail.name, price: detail.price, productType: detail.productType },
+        account.locationName,
+      );
+      if (!result.success) {
+        return sendError(res, 502, result.message || 'Pembelian tidak berhasil.');
+      }
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          message: result.message || 'Paket berhasil dibeli.',
+          package: { code: detail.code, name: detail.name, price: detail.price },
+        },
+        authHeaders(auth),
+      );
+    } finally {
+      buyLocks.delete(lockKey);
+    }
+  }
+
+  async function handleBuyQris(req, res) {
+    const auth = await requireAuth(req);
+    if (!auth) return sendError(res, 401, 'Masuk dulu dengan OTP.');
+    const body = await readJsonBody(req);
+    const code = String(body.code || '').trim();
+    if (!code) return sendError(res, 400, 'Kode paket kosong.');
+    const target = resolveBuyTarget(code, auth.isAdmin);
+    if (target.errorStatus) return sendError(res, target.errorStatus, 'Paket tidak ditemukan.');
+
+    const lockKey = smartfren.normalizeMdn(auth.session.mdn);
+    if (buyLocks.has(lockKey)) {
+      return sendError(res, 409, 'Pembelian sebelumnya masih diproses. Tunggu sebentar.');
+    }
+    buyLocks.add(lockKey);
+    try {
+      const detail = await packageDetail(auth, target.code, target.catalogSku);
+      const account = await accountOf(auth).catch(() => ({ locationName: '' }));
+      let order;
+      try {
+        order = await smartfren.createQrisOrder(
+          auth.session.sessionId,
+          { code: detail.code, name: detail.name, price: detail.price, productType: detail.productType },
+          smartfren.normalizeMdn(auth.session.mdn),
+          account.locationName,
+        );
+      } catch (err) {
+        return sendError(res, 502, friendlyBuyError(err, auth.isAdmin));
+      }
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          reference: order.reference,
+          total: order.total,
+          qrImage: order.qrImage,
+          expiresAt: order.expiresAt,
+          package: { code: detail.code, name: detail.name, price: detail.price },
+        },
+        authHeaders(auth),
+      );
+    } finally {
+      buyLocks.delete(lockKey);
+    }
+  }
+
+  async function handleQrisStatus(req, res, url) {
+    const auth = await requireAuth(req);
+    if (!auth) return sendError(res, 401, 'Masuk dulu dengan OTP.');
+    const reference = String(url.searchParams.get('reference') || '').trim();
+    if (!reference || reference.length > 128) {
+      return sendError(res, 400, 'Referensi pembayaran tidak valid.');
+    }
+    const status = await smartfren.getPaymentStatus(auth.session.sessionId, reference);
+    sendJson(res, 200, { ok: true, status }, authHeaders(auth));
+  }
+
+  /* -------- static -------- */
+
+  function serveStatic(req, res, url) {
+    let pathname;
+    try {
+      pathname = decodeURIComponent(url.pathname);
+    } catch {
+      return sendError(res, 400, 'Alamat tidak valid.');
+    }
+    if (pathname === '/') pathname = '/index.html';
+    const filePath = path.normalize(path.join(PUBLIC_DIR, pathname));
+    if (!filePath.startsWith(PUBLIC_DIR + path.sep)) {
+      return sendError(res, 404, 'Tidak ditemukan.');
+    }
+    fs.readFile(filePath, (err, data) => {
+      if (err) return sendError(res, 404, 'Tidak ditemukan.');
+      const type = MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
+      res.writeHead(200, {
+        'Content-Type': type,
+        'Content-Length': data.length,
+        'Cache-Control': pathname === '/index.html' ? 'no-cache' : 'public, max-age=3600',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'no-referrer',
+        'Content-Security-Policy':
+          "default-src 'self'; img-src 'self' data: https:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      });
+      res.end(req.method === 'HEAD' ? undefined : data);
+    });
+  }
+
+  /* -------- router -------- */
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url || '/', 'http://localhost');
+    const pathname = url.pathname;
+    try {
+      if (pathname === '/api/health' && req.method === 'GET') {
+        return sendJson(res, 200, { ok: true, service: 'arkael-paket' });
+      }
+      if (pathname === '/api/auth/otp' && req.method === 'POST') return await handleOtp(req, res);
+      if (pathname === '/api/auth/verify' && req.method === 'POST') return await handleVerify(req, res);
+      if (pathname === '/api/auth/logout' && req.method === 'POST') return handleLogout(req, res);
+      if (pathname === '/api/me' && req.method === 'GET') return await handleMe(req, res);
+      if (pathname === '/api/catalog' && req.method === 'GET') return await handleCatalog(req, res, url);
+      if (pathname.startsWith('/api/package/') && req.method === 'GET') {
+        const code = decodeURIComponent(pathname.slice('/api/package/'.length));
+        return await handlePackageDetail(req, res, code);
+      }
+      if (pathname === '/api/admin/sku' && req.method === 'POST') return await handleAdminSku(req, res);
+      if (pathname === '/api/buy/pulsa' && req.method === 'POST') return await handleBuyPulsa(req, res);
+      if (pathname === '/api/buy/qris' && req.method === 'POST') return await handleBuyQris(req, res);
+      if (pathname === '/api/buy/qris/status' && req.method === 'GET') {
+        return await handleQrisStatus(req, res, url);
+      }
+      if (pathname.startsWith('/api/')) return sendError(res, 404, 'Endpoint tidak ditemukan.');
+      if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(req, res, url);
+      return sendError(res, 405, 'Metode tidak diizinkan.');
+    } catch (err) {
+      const status = Number(err && err.status) || 502;
+      const message = (err && err.message) || 'Terjadi kesalahan. Coba lagi.';
+      if (!res.headersSent) sendError(res, status, message);
+      else res.end();
+    }
+  });
+
+  return server;
+}
+
+if (require.main === module) {
+  const port = Number(process.env.PORT) || 8091;
+  createServer().listen(port, '127.0.0.1', () => {
+    console.log(`Arkael Paket berjalan di http://127.0.0.1:${port}`);
+  });
+}
+
+module.exports = {
+  createServer,
+  encryptSession,
+  decryptSession,
+  isAdminMdn,
+  isAdminOnlyCode,
+  visibleSkus,
+  ADMIN_ONLY_SKUS,
+  COOKIE_NAME,
+};

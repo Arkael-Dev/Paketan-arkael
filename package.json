@@ -1,0 +1,1 @@
+{"description":"Arkael Paket — web jualan paket Smartfren (login OTP, katalog 196 SKU, checkout potong pulsa khusus admin dan QRIS)","engines":{"node":">=18"},"main":"server.js","name":"paketan-arkael","private":true,"scripts":{"start":"node server.js","test":"node --test"},"version":"1.0.0"}

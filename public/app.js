@@ -1,0 +1,588 @@
+'use strict';
+
+/* Arkael Paket — frontend vanilla, tanpa build step. */
+
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  me: null,
+  catalog: null,
+  category: null,
+  subcategory: null,
+  categoryPage: 0,
+  categoryPages: 1,
+  searchQuery: '',
+  searchPage: 0,
+  searchPages: 1,
+  detail: null,
+  qrisTimer: null,
+};
+
+function esc(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatRp(value) {
+  return 'Rp ' + Number(value || 0).toLocaleString('id-ID');
+}
+
+function showAlert(message, type) {
+  const el = $('alert');
+  el.textContent = message;
+  el.className = 'alert' + (type ? ' ' + type : '');
+  el.classList.remove('hidden');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function hideAlert() {
+  $('alert').classList.add('hidden');
+}
+
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    method: options.method || 'GET',
+    headers: options.body ? { 'Content-Type': 'application/json' } : undefined,
+    body: options.body ? JSON.stringify(options.body) : undefined,
+    credentials: 'same-origin',
+  });
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
+  if (!res.ok || !data || data.ok === false) {
+    const message = (data && data.error) || 'Terjadi kesalahan. Coba lagi.';
+    const err = new Error(message);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+function setBusy(button, busy, busyText) {
+  if (!button) return;
+  if (busy) {
+    button.dataset.originalText = button.textContent;
+    button.textContent = busyText || 'Memproses...';
+    button.disabled = true;
+  } else {
+    button.textContent = button.dataset.originalText || button.textContent;
+    button.disabled = false;
+  }
+}
+
+/* ---------------- login ---------------- */
+
+async function requestOtp() {
+  const mdn = $('input-mdn').value.trim();
+  if (!mdn) throw new Error('Masukkan nomor Smartfren kamu.');
+  await api('/api/auth/otp', { method: 'POST', body: { mdn } });
+  $('form-verify').classList.remove('hidden');
+  $('input-otp').focus();
+  showAlert('Kode OTP dikirim lewat SMS ke nomor kamu.', 'success');
+}
+
+$('form-otp').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  hideAlert();
+  const btn = $('btn-otp');
+  setBusy(btn, true, 'Mengirim...');
+  try {
+    await requestOtp();
+  } catch (err) {
+    showAlert(err.message, 'error');
+  } finally {
+    setBusy(btn, false);
+  }
+});
+
+$('btn-otp-again').addEventListener('click', async () => {
+  hideAlert();
+  const btn = $('btn-otp-again');
+  setBusy(btn, true, 'Mengirim...');
+  try {
+    await requestOtp();
+  } catch (err) {
+    showAlert(err.message, 'error');
+  } finally {
+    setBusy(btn, false);
+  }
+});
+
+$('form-verify').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  hideAlert();
+  const btn = $('btn-verify');
+  setBusy(btn, true, 'Memeriksa...');
+  try {
+    await api('/api/auth/verify', {
+      method: 'POST',
+      body: { mdn: $('input-mdn').value.trim(), otp: $('input-otp').value.trim() },
+    });
+    await enterApp();
+  } catch (err) {
+    showAlert(err.message, 'error');
+  } finally {
+    setBusy(btn, false);
+  }
+});
+
+$('btn-logout').addEventListener('click', async () => {
+  stopQrisPolling();
+  try {
+    await api('/api/auth/logout', { method: 'POST', body: {} });
+  } catch {
+    /* abaikan */
+  }
+  state.me = null;
+  state.catalog = null;
+  $('view-app').classList.add('hidden');
+  $('view-login').classList.remove('hidden');
+  $('btn-logout').classList.add('hidden');
+  $('form-verify').classList.add('hidden');
+  $('input-otp').value = '';
+  hideAlert();
+});
+
+/* ---------------- dashboard ---------------- */
+
+function renderMe() {
+  const me = state.me;
+  $('acc-mdn').textContent = me.mdn || '-';
+  $('acc-admin').classList.toggle('hidden', !me.isAdmin);
+  $('tab-admin').classList.toggle('hidden', !me.isAdmin);
+  $('acc-balance').textContent = formatRp(me.balance);
+  $('acc-valid').textContent = me.validUntil || '-';
+  $('acc-status').textContent = me.statusLabel || '-';
+
+  const wrap = $('acc-active');
+  const packages = (me.activePlan && me.activePlan.packages) || [];
+  const benefits = (me.activePlan && me.activePlan.benefits) || [];
+  if (!packages.length && !benefits.length) {
+    wrap.innerHTML = '<div class="muted small">Paket aktif</div><div class="muted">Belum ada paket aktif.</div>';
+    return;
+  }
+  let html = '<div class="muted small">Paket aktif</div><ul>';
+  for (const pkg of packages) {
+    html += '<li>' + esc(pkg.name) + (pkg.expires ? ' — sampai ' + esc(pkg.expires) : '') + '</li>';
+  }
+  for (const ben of benefits) {
+    html += '<li>' + esc(ben.label) + (ben.amount ? ': ' + esc(ben.amount) : '') +
+      (ben.expires ? ' — sampai ' + esc(ben.expires) : '') + '</li>';
+  }
+  html += '</ul>';
+  wrap.innerHTML = html;
+}
+
+async function loadMe() {
+  state.me = await api('/api/me');
+  renderMe();
+}
+
+$('btn-refresh').addEventListener('click', async () => {
+  const btn = $('btn-refresh');
+  setBusy(btn, true, 'Memperbarui...');
+  try {
+    await loadMe();
+    hideAlert();
+  } catch (err) {
+    showAlert(err.message, 'error');
+  } finally {
+    setBusy(btn, false);
+  }
+});
+
+/* ---------------- katalog ---------------- */
+
+function pkgCard(pkg) {
+  const meta = [];
+  if (pkg.validity) meta.push('Masa berlaku ' + esc(pkg.validity));
+  if (pkg.quota) meta.push(esc(pkg.quota));
+  return (
+    '<button class="pkg-card" type="button" data-code="' + esc(pkg.code) + '">' +
+    '<div class="pkg-name">' + esc(pkg.name) + '</div>' +
+    '<div class="pkg-price">' + formatRp(pkg.price) + '</div>' +
+    (meta.length ? '<div class="pkg-meta">' + meta.join('<br>') + '</div>' : '') +
+    (pkg.adminOnly ? '<span class="pkg-tag">Khusus Admin</span>' : '') +
+    '</button>'
+  );
+}
+
+function renderGrid(el, packages) {
+  el.innerHTML = packages.length
+    ? packages.map(pkgCard).join('')
+    : '<p class="muted">Tidak ada paket di bagian ini.</p>';
+  el.querySelectorAll('.pkg-card').forEach((card) => {
+    card.addEventListener('click', () => openDetail(card.dataset.code));
+  });
+}
+
+async function loadCatalog() {
+  state.catalog = await api('/api/catalog');
+  renderGrid($('grid-unlimited'), state.catalog.unlimited || []);
+  renderGrid($('grid-hot'), state.catalog.hot || []);
+  renderCategories();
+}
+
+function renderCategories() {
+  const wrap = $('chips-category');
+  const categories = state.catalog.categories || [];
+  wrap.innerHTML = categories
+    .map(
+      (cat) =>
+        '<button class="chip' + (state.category === cat.name ? ' active' : '') +
+        '" type="button" data-category="' + esc(cat.name) + '">' +
+        esc(cat.name) + ' (' + cat.count + ')</button>',
+    )
+    .join('');
+  wrap.querySelectorAll('.chip').forEach((chip) => {
+    chip.addEventListener('click', () => selectCategory(chip.dataset.category));
+  });
+  if (!state.category && categories.length) {
+    selectCategory(categories[0].name);
+  }
+}
+
+function renderSubcategories() {
+  const wrap = $('chips-subcategory');
+  const cat = (state.catalog.categories || []).find((c) => c.name === state.category);
+  const subs = cat ? cat.subcategories : [];
+  wrap.innerHTML = subs
+    .map(
+      (sub) =>
+        '<button class="chip' + (state.subcategory === sub.name ? ' active' : '') +
+        '" type="button" data-subcategory="' + esc(sub.name) + '">' +
+        esc(sub.name || 'Umum') + ' (' + sub.count + ')</button>',
+    )
+    .join('');
+  wrap.querySelectorAll('.chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      state.subcategory = chip.dataset.subcategory;
+      renderSubcategories();
+      loadCategoryItems(true);
+    });
+  });
+}
+
+function selectCategory(name) {
+  state.category = name;
+  const cat = (state.catalog.categories || []).find((c) => c.name === name);
+  state.subcategory = cat && cat.subcategories.length ? cat.subcategories[0].name : null;
+  renderCategories();
+  renderSubcategories();
+  loadCategoryItems(true);
+}
+
+async function loadCategoryItems(reset) {
+  if (reset) state.categoryPage = 0;
+  const params = new URLSearchParams({
+    category: state.category || '',
+    page: String(state.categoryPage),
+    perPage: '24',
+  });
+  if (state.subcategory !== null && state.subcategory !== undefined) {
+    params.set('subcategory', state.subcategory);
+  }
+  try {
+    const data = await api('/api/catalog?' + params.toString());
+    state.categoryPages = data.pages;
+    const grid = $('grid-category');
+    if (reset) {
+      renderGrid(grid, data.items);
+    } else {
+      const temp = document.createElement('div');
+      renderGrid(temp, data.items);
+      while (temp.firstChild) grid.appendChild(temp.firstChild);
+    }
+    $('btn-more-category').classList.toggle(
+      'hidden',
+      state.categoryPage + 1 >= state.categoryPages,
+    );
+  } catch (err) {
+    showAlert(err.message, 'error');
+  }
+}
+
+$('btn-more-category').addEventListener('click', () => {
+  state.categoryPage += 1;
+  loadCategoryItems(false);
+});
+
+async function loadSearch(reset) {
+  if (reset) state.searchPage = 0;
+  const params = new URLSearchParams({
+    q: state.searchQuery,
+    page: String(state.searchPage),
+    perPage: '24',
+  });
+  const data = await api('/api/catalog?' + params.toString());
+  state.searchPages = data.pages;
+  $('search-info').textContent = data.itemsTotal
+    ? 'Ditemukan ' + data.itemsTotal + ' paket untuk "' + state.searchQuery + '".'
+    : 'Tidak ada paket yang cocok dengan "' + state.searchQuery + '".';
+  const grid = $('grid-search');
+  if (reset) {
+    renderGrid(grid, data.items);
+  } else {
+    const temp = document.createElement('div');
+    renderGrid(temp, data.items);
+    while (temp.firstChild) grid.appendChild(temp.firstChild);
+  }
+  $('btn-more-search').classList.toggle('hidden', state.searchPage + 1 >= state.searchPages);
+}
+
+$('form-search').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  state.searchQuery = $('input-search').value.trim();
+  if (!state.searchQuery) return;
+  try {
+    await loadSearch(true);
+  } catch (err) {
+    showAlert(err.message, 'error');
+  }
+});
+
+$('btn-more-search').addEventListener('click', async () => {
+  state.searchPage += 1;
+  try {
+    await loadSearch(false);
+  } catch (err) {
+    showAlert(err.message, 'error');
+  }
+});
+
+/* ---------------- tab ---------------- */
+
+document.querySelectorAll('.tab').forEach((tab) => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
+    tab.classList.add('active');
+    ['unlimited', 'hot', 'categories', 'search', 'admin'].forEach((name) => {
+      $('panel-' + name).classList.toggle('hidden', name !== tab.dataset.tab);
+    });
+  });
+});
+
+/* ---------------- detail & beli ---------------- */
+
+function openModal(html) {
+  $('modal-body').innerHTML = html;
+  $('modal').classList.remove('hidden');
+}
+
+function closeModal() {
+  stopQrisPolling();
+  $('modal').classList.add('hidden');
+  $('modal-body').innerHTML = '';
+  state.detail = null;
+}
+
+$('modal-close').addEventListener('click', closeModal);
+$('modal-backdrop').addEventListener('click', closeModal);
+
+async function openDetail(code) {
+  openModal('<p class="muted">Memuat detail paket...</p>');
+  try {
+    const data = await api('/api/package/' + encodeURIComponent(code));
+    renderDetail(data.package, data.balance);
+  } catch (err) {
+    openModal('<h2 id="modal-title">Gagal Memuat Paket</h2><p class="muted">' + esc(err.message) + '</p>');
+  }
+}
+
+$('form-admin-sku').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const code = $('input-admin-sku').value.trim();
+  if (!code) return;
+  openModal('<p class="muted">Memuat detail paket...</p>');
+  try {
+    const data = await api('/api/admin/sku', { method: 'POST', body: { code } });
+    renderDetail(data.package, data.balance);
+  } catch (err) {
+    openModal('<h2 id="modal-title">Gagal Memuat Paket</h2><p class="muted">' + esc(err.message) + '</p>');
+  }
+});
+
+function renderDetail(pkg, balance) {
+  state.detail = pkg;
+  const isAdmin = Boolean(state.me && state.me.isAdmin);
+  const rows = [];
+  rows.push(['Kode paket', esc(pkg.code)]);
+  if (pkg.category) {
+    rows.push(['Kategori', esc(pkg.category) + (pkg.subcategory ? ' / ' + esc(pkg.subcategory) : '')]);
+  }
+  if (pkg.validity) rows.push(['Masa berlaku', esc(pkg.validity)]);
+  if (pkg.quota) rows.push(['Kuota', esc(pkg.quota)]);
+  if (balance !== null && balance !== undefined) {
+    rows.push(['Pulsa kamu', formatRp(balance)]);
+    rows.push(['Pulsa sesudah beli', formatRp(Math.max(0, balance - pkg.price))]);
+  }
+
+  const priceNote = pkg.priceSource === 'catalog'
+    ? '<p class="pay-note">Harga dari katalog; harga server bisa berbeda saat checkout.</p>'
+    : '';
+
+  let pulsaButton;
+  if (!isAdmin) {
+    pulsaButton =
+      '<button class="btn btn-block" type="button" disabled>Bayar Potong Pulsa</button>' +
+      '<p class="pay-note">Bayar potong pulsa khusus admin. Silakan bayar pakai QRIS.</p>';
+  } else if (!pkg.canPayPulsa) {
+    pulsaButton =
+      '<button class="btn btn-block" type="button" disabled>Bayar Potong Pulsa</button>' +
+      '<p class="pay-note">Paket ini tidak bisa dibayar potong pulsa.</p>';
+  } else {
+    pulsaButton = '<button id="btn-buy-pulsa" class="btn btn-block" type="button">Bayar Potong Pulsa</button>';
+  }
+
+  openModal(
+    '<h2 id="modal-title">' + esc(pkg.name) + '</h2>' +
+    (pkg.adminOnly ? '<span class="pkg-tag">Khusus Admin</span>' : '') +
+    '<div class="detail-price">' + formatRp(pkg.price) + '</div>' +
+    priceNote +
+    '<div class="detail-rows">' +
+    rows.map((r) => '<div class="detail-row"><span>' + r[0] + '</span><span>' + r[1] + '</span></div>').join('') +
+    '</div>' +
+    '<div id="pay-area">' +
+    pulsaButton +
+    '<button id="btn-buy-qris" class="btn btn-primary btn-block" type="button">Bayar QRIS</button>' +
+    '</div>',
+  );
+
+  const btnPulsa = $('btn-buy-pulsa');
+  if (btnPulsa) btnPulsa.addEventListener('click', confirmPulsa);
+  $('btn-buy-qris').addEventListener('click', buyQris);
+}
+
+function confirmPulsa() {
+  const pkg = state.detail;
+  if (!pkg) return;
+  $('pay-area').innerHTML =
+    '<div class="confirm-box">' +
+    '<p>Pulsa kamu akan dipotong <strong>' + formatRp(pkg.price) + '</strong> untuk paket <strong>' +
+    esc(pkg.name) + '</strong>. Lanjutkan?</p>' +
+    '<button id="btn-confirm-pulsa" class="btn btn-primary btn-block" type="button">Ya, Potong Pulsa ' +
+    formatRp(pkg.price) + '</button>' +
+    '<button id="btn-cancel-pulsa" class="btn btn-ghost btn-block" type="button">Batal</button>' +
+    '</div>';
+  $('btn-cancel-pulsa').addEventListener('click', () => openDetail(pkg.code));
+  $('btn-confirm-pulsa').addEventListener('click', async () => {
+    const btn = $('btn-confirm-pulsa');
+    setBusy(btn, true, 'Memproses...');
+    try {
+      const data = await api('/api/buy/pulsa', { method: 'POST', body: { code: pkg.code } });
+      openModal(
+        '<h2 id="modal-title">Pembelian Berhasil</h2>' +
+        '<p>' + esc(data.message || 'Paket berhasil dibeli.') + '</p>' +
+        '<button class="btn btn-primary btn-block" type="button" id="btn-done">Selesai</button>',
+      );
+      $('btn-done').addEventListener('click', closeModal);
+      loadMe().catch(() => {});
+    } catch (err) {
+      showAlert(err.message, 'error');
+      openDetail(pkg.code);
+    }
+  });
+}
+
+async function buyQris() {
+  const pkg = state.detail;
+  if (!pkg) return;
+  const btn = $('btn-buy-qris');
+  setBusy(btn, true, 'Membuat QRIS...');
+  try {
+    const order = await api('/api/buy/qris', { method: 'POST', body: { code: pkg.code } });
+    renderQris(order, pkg);
+  } catch (err) {
+    showAlert(err.message, 'error');
+    setBusy(btn, false);
+  }
+}
+
+function stopQrisPolling() {
+  if (state.qrisTimer) {
+    clearInterval(state.qrisTimer);
+    state.qrisTimer = null;
+  }
+}
+
+function renderQris(order, pkg) {
+  const expiry = order.expiresAt
+    ? '<p class="muted">Bayar sebelum ' + esc(new Date(order.expiresAt).toLocaleString('id-ID')) + '.</p>'
+    : '';
+  const qr = order.qrImage
+    ? '<img alt="Kode QRIS pembayaran" src="' + esc(order.qrImage) + '">'
+    : '<p class="muted">Gambar QR tidak tersedia dari server. Coba buat QRIS lagi.</p>';
+  openModal(
+    '<h2 id="modal-title">Bayar QRIS</h2>' +
+    '<p>' + esc(pkg.name) + '</p>' +
+    '<div class="detail-price">' + formatRp(order.total) + '</div>' +
+    '<div class="qr-wrap">' + qr +
+    '<div id="qr-status" class="qr-status">Menunggu pembayaran...</div>' +
+    expiry +
+    '<p class="muted small">Pindai kode QR di atas dengan aplikasi pembayaran apa pun. Halaman ini memeriksa status otomatis.</p>' +
+    '<button class="btn btn-ghost btn-block" type="button" id="btn-qr-close">Tutup</button>' +
+    '</div>',
+  );
+  $('btn-qr-close').addEventListener('click', closeModal);
+
+  stopQrisPolling();
+  let attempts = 0;
+  state.qrisTimer = setInterval(async () => {
+    attempts += 1;
+    if (attempts > 90) {
+      stopQrisPolling();
+      const el = $('qr-status');
+      if (el) el.textContent = 'Pemeriksaan status berhenti. Periksa paket aktif kamu, atau buat QRIS baru bila belum bayar.';
+      return;
+    }
+    try {
+      const data = await api('/api/buy/qris/status?reference=' + encodeURIComponent(order.reference));
+      const el = $('qr-status');
+      if (!el) {
+        stopQrisPolling();
+        return;
+      }
+      if (data.status === 'paid') {
+        stopQrisPolling();
+        el.textContent = 'Pembayaran berhasil. Paket sedang diaktifkan.';
+        showAlert('Pembayaran QRIS berhasil. Paket ' + pkg.name + ' sedang diaktifkan.', 'success');
+        loadMe().catch(() => {});
+      } else if (data.status === 'failed' || data.status === 'expired') {
+        stopQrisPolling();
+        el.textContent = data.status === 'expired'
+          ? 'QRIS kedaluwarsa. Tutup lalu buat QRIS baru.'
+          : 'Pembayaran gagal. Tutup lalu coba lagi.';
+      }
+    } catch {
+      /* jaringan sesaat; lanjut polling */
+    }
+  }, 4000);
+}
+
+/* ---------------- masuk aplikasi ---------------- */
+
+async function enterApp() {
+  await loadMe();
+  $('view-login').classList.add('hidden');
+  $('view-app').classList.remove('hidden');
+  $('btn-logout').classList.remove('hidden');
+  hideAlert();
+  await loadCatalog();
+}
+
+(async function init() {
+  try {
+    await enterApp();
+  } catch {
+    $('view-login').classList.remove('hidden');
+    $('view-app').classList.add('hidden');
+    $('btn-logout').classList.add('hidden');
+  }
+})();

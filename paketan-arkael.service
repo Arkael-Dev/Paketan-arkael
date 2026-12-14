@@ -1,0 +1,15 @@
+[Unit]
+Description=Arkael Paket (web jualan paket Smartfren)
+After=network.target
+
+[Service]
+Type=simple
+User=clip
+WorkingDirectory=/opt/paketan-arkael
+EnvironmentFile=/opt/paketan-arkael/.env
+ExecStart=/usr/bin/node /opt/paketan-arkael/server.js
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
