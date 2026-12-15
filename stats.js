@@ -97,9 +97,13 @@ function createStats(options = {}) {
 }
 
 /* Halaman /stats sederhana tanpa emoji. Data diambil dari
-   /api/admin/stats; bila belum terautentikasi, minta token dev
-   (disimpan sessionStorage, dikirim sebagai ?key=). */
-function statsPage(judul) {
+   /api/admin/stats memakai cookie sesi login yang sudah ada
+   (admin Paket / developer Clipper-AI); tidak ada token yang
+   diminta, disimpan, atau dikirim halaman ini. Bila sesi belum
+   ada/bukan admin, arahkan ke halaman login web. */
+function statsPage(judul, loginHref, loginLabel) {
+  const href = String(loginHref || '/').replace(/"/g, '&quot;');
+  const label = String(loginLabel || 'Login').replace(/[<>&"]/g, '');
   return '<!DOCTYPE html><html lang="id"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<title>Statistik ' + judul + '</title><style>' +
@@ -111,19 +115,18 @@ function statsPage(judul) {
     '.card .d{font-weight:600;font-size:13px;word-break:break-all;margin-bottom:6px}' +
     'table{border-collapse:collapse;width:100%;font-size:13px;background:#1e293b;border-radius:12px;overflow:hidden}' +
     'th,td{padding:8px 10px;text-align:right;border-bottom:1px solid #334155}th:first-child,td:first-child{text-align:left}' +
-    'input,button{padding:10px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#e2e8f0}' +
-    'button{background:#2563eb;border-color:#2563eb;cursor:pointer}.err{color:#f87171}' +
+    'a.btn{display:inline-block;padding:10px 16px;border-radius:8px;border:1px solid #2563eb;background:#2563eb;color:#fff;text-decoration:none}' +
+    '.err{color:#f87171}' +
     '</style></head><body><h1>Statistik ' + judul + '</h1>' +
     '<div class="sub" id="sub">Memuat...</div><div id="app"></div>' +
     '<script>' +
     'var esc=function(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;"}[c]})};' +
-    'function muat(){var k=sessionStorage.getItem("statsKey")||"";' +
-    'fetch("/api/admin/stats"+(k?"?key="+encodeURIComponent(k):"")).then(function(r){' +
-    'if(r.status===401){document.getElementById("sub").textContent="Khusus developer. Tempel token/kunci dev:";' +
-    'document.getElementById("app").innerHTML=\'<input id="k" type="password" placeholder="Token dev" style="width:min(420px,80%)"> <button onclick="simpan()">Lihat</button>\';return null}' +
+    'try{sessionStorage.removeItem("statsKey")}catch(e){}' +
+    'function muat(){fetch("/api/admin/stats",{credentials:"same-origin"}).then(function(r){' +
+    'if(r.status===401||r.status===403){document.getElementById("sub").textContent=r.status===403?"Akun yang sedang login bukan admin/developer.":"Belum login. Login dulu, lalu buka lagi halaman ini.";' +
+    'document.getElementById("app").innerHTML=\'<a class="btn" href="' + href + '">' + label + '</a>\';return null}' +
     'return r.json()}).then(function(j){if(!j)return;render(j)}).catch(function(){' +
     'document.getElementById("sub").innerHTML=\'<span class="err">Gagal memuat statistik.</span>\'})}' +
-    'function simpan(){sessionStorage.setItem("statsKey",document.getElementById("k").value.trim());muat()}' +
     'function render(j){document.getElementById("sub").textContent="Hari ini ("+j.tanggal+" WIB) per domain. Pengunjung unik dari hash IP, IP asli tidak disimpan.";' +
     'var h=\'<div class="grid">\';Object.keys(j.perDomain).forEach(function(d){var s=j.perDomain[d];' +
     'h+=\'<div class="card"><div class="d">\'+esc(d)+\'</div><div class="n">\'+s.pengunjung+\'</div><div class="l">pengunjung unik hari ini</div>\'+' +

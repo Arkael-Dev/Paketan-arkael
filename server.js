@@ -1038,7 +1038,7 @@ function createServer(options = {}) {
     try {
       webStats.hit(req.headers['x-forwarded-host'] || req.headers.host, String(req.headers['cf-connecting-ip'] || '').trim() || clientIp(req), pathname);
       if (pathname === '/stats' && req.method === 'GET') {
-        const body = statsPage('Arkael Paket');
+        const body = statsPage('Arkael Paket', '/', 'Login admin');
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
           'Content-Length': Buffer.byteLength(body),
@@ -1048,8 +1048,10 @@ function createServer(options = {}) {
         return res.end(body);
       }
       if (pathname === '/api/admin/stats' && req.method === 'GET') {
+        // Tanpa token: hanya sesi login admin (cookie OTP) yang diterima.
         const auth = await requireAuth(req);
-        if (!auth || !auth.isAdmin) return sendError(res, 401, 'unauthorized');
+        if (!auth) return sendError(res, 401, 'unauthorized');
+        if (!auth.isAdmin) return sendError(res, 403, 'forbidden');
         const hariIni = wibDay();
         const semua = orders.all();
         const hari = semua.filter((o) => wibDay(Date.parse(o.createdAt || '')) === hariIni);
@@ -1062,7 +1064,7 @@ function createServer(options = {}) {
             'Order menunggu bukti': semua.filter((o) => o.status === 'pending_proof').length,
             'Order menunggu keputusan': semua.filter((o) => o.status === 'proof_received').length,
           },
-          catatan: 'Clipper + AI: statistiknya di https://arkaelcliper.us.ci/stats (token dev).',
+          catatan: 'Clipper + AI: statistiknya di https://arkaelcliper.us.ci/stats (login developer).',
         }, authHeaders(auth));
       }
       if (pathname === '/api/health' && req.method === 'GET') {
