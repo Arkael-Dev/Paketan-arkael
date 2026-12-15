@@ -332,14 +332,13 @@ function createServer(options = {}) {
     let cookieHeader = null;
     const nowSec = Math.floor(Date.now() / 1000);
     const exp = Number(session.sessionExp) || 0;
-    if (session.refreshToken && (exp - nowSec < 120 || session.childSessionId === undefined)) {
+    if (session.refreshToken && exp - nowSec < 120) {
       try {
         const refreshed = await smartfren.refreshAuth(session.refreshToken, session.mdn);
         current = {
           mdn: refreshed.mdn || session.mdn,
           refreshToken: refreshed.refreshToken || session.refreshToken,
           sessionId: refreshed.sessionId,
-          childSessionId: refreshed.childSessionId || null,
           sessionExp: refreshed.sessionExp,
         };
         cookieHeader = sessionCookieHeader(
@@ -475,7 +474,6 @@ function createServer(options = {}) {
       mdn: smartfren.normalizeMdn(login.mdn || mdnRaw),
       refreshToken: login.refreshToken,
       sessionId: login.sessionId,
-      childSessionId: login.childSessionId || null,
       sessionExp: login.sessionExp,
     };
     const cookie = sessionCookieHeader(
@@ -925,38 +923,17 @@ function createServer(options = {}) {
     const result = await smartfren.redeemReward(auth.session.sessionId, Number(id));
     sendJson(res, 200, { ok: true, ...result }, authHeaders(auth));
   }
-  function dailyOpts(req, auth, box) {
-    return {
-      mdn: auth.session.mdn,
-      refreshToken: auth.session.refreshToken || null,
-      onRefreshed(login) {
-        box.session = {
-          mdn: smartfren.normalizeMdn(login.mdn || auth.session.mdn),
-          refreshToken: login.refreshToken || auth.session.refreshToken,
-          sessionId: login.sessionId,
-          childSessionId: login.childSessionId || null,
-          sessionExp: login.sessionExp,
-        };
-      },
-    };
-  }
-  function dailyHeaders(req, auth, box) {
-    if (!box.session) return authHeaders(auth);
-    return { 'Set-Cookie': sessionCookieHeader(req, encryptSession(box.session, sessionSecret), COOKIE_MAX_AGE) };
-  }
   async function handleDaily(req, res) {
     const auth = await requireLogin(req, res); if (!auth) return;
-    const box = {};
-    const daily = await smartfren.getDailyCheckIn(auth.session.sessionId, dailyOpts(req, auth, box));
-    sendJson(res, 200, { ok: true, daily }, dailyHeaders(req, auth, box));
+    const daily = await smartfren.getDailyCheckIn(auth.session.sessionId);
+    sendJson(res, 200, { ok: true, daily }, authHeaders(auth));
   }
   async function handleDailyClaim(req, res) {
     const auth = await requireLogin(req, res); if (!auth) return;
     const body = await readJsonBody(req);
     if (body.confirm !== true) return sendError(res, 400, 'Konfirmasi klaim wajib.');
-    const box = {};
-    const result = await smartfren.claimDailyCheckIn(auth.session.sessionId, dailyOpts(req, auth, box));
-    sendJson(res, 200, { ok: true, ...result }, dailyHeaders(req, auth, box));
+    const result = await smartfren.claimDailyCheckIn(auth.session.sessionId);
+    sendJson(res, 200, { ok: true, ...result }, authHeaders(auth));
   }
   async function handleHistory(req, res, url) {
     const auth = await requireLogin(req, res); if (!auth) return;
