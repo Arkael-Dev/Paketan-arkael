@@ -182,23 +182,28 @@ function parseLogin(json, fallbackMdn) {
     pickString(data, 'session_id') ||
     pickString(data, 'session');
   const mdn = pickString(result, 'mdn') || pickString(data, 'mdn') || fallbackMdn || '';
-  if (!sessionId) {
-    const children = pickArray(pick(data, 'result') ?? data, 'child');
-    for (const childRaw of children) {
-      const child = asRecord(childRaw);
-      const childMdn = pickString(child, 'mdn');
-      if (!childMdn || !mdn || normalizeMdn(childMdn) === normalizeMdn(mdn)) {
-        sessionId = pickString(child, 'session_id');
-        if (sessionId) break;
-      }
+  // Respons login bisa membawa sesi per-nomor di child[] yang berbeda dari
+  // session_id utama. Endpoint lain jalan dengan sesi utama, tetapi
+  // treasurehunt menolaknya "salah format" sesudah validasi sesi lolos,
+  // jadi sesi child disimpan untuk dicoba khusus di klaim harian.
+  let childSessionId = null;
+  const children = pickArray(pick(data, 'result') ?? data, 'child');
+  for (const childRaw of children) {
+    const child = asRecord(childRaw);
+    const childMdn = pickString(child, 'mdn');
+    if (!childMdn || !mdn || normalizeMdn(childMdn) === normalizeMdn(mdn)) {
+      childSessionId = pickString(child, 'session_id') || pickString(child, 'sessionId') || null;
+      if (childSessionId) break;
     }
   }
+  if (!sessionId) sessionId = childSessionId;
   if (!sessionId) throw new Error('Server login tidak mengirim session.');
   return {
     mdn,
     email: pickString(result, 'email') || pickString(data, 'email') || null,
     refreshToken,
     sessionId,
+    childSessionId: childSessionId && childSessionId !== sessionId ? childSessionId : null,
     sessionExp: decodeJwtExp(sessionId) ?? Math.floor(Date.now() / 1000) + 25 * 60,
   };
 }
@@ -929,35 +934,42 @@ function normalizeDaily(json) {
     message: claimedToday ? (pickString(root, 'alreadyCheckInLabel') || 'Kamu sudah check-in hari ini.') : (pickString(root, 'description') || 'Belum check-in hari ini.'),
     days };
 }
-async function dailyRequest(session, method) {
-  // Bentuk pertama persis referensi smatpren (Bearer + sessionId). Live di VPS
-  // bentuk itu ditolak "Request tidak valid atau salah format", sedangkan
-  // endpoint engine yang sama (smartpoin/status) jalan dengan Bearer saja
-  // tanpa sessionId. Jadi bila ditolak soal format/sesi, coba bentuk Bearer
-  // saja, lalu sessionId saja, sebelum menyerah.
-  const variants = [
-    { Authorization: `Bearer ${session}`, sessionId: session, 'Accept-Language': LANG },
-    { Authorization: `Bearer ${session}`, 'Accept-Language': LANG },
-    { sessionId: session, 'Accept-Language': LANG },
-  ];
+function dailyVariants(session, opts = {}) {
+  const both = (token) => ({ Authorization: `Bearer ${token}`, sessionId: token, 'Accept-Language': LANG });
+  const variants = [{ name: 'referensi', headers: both(session) }];
+  if (opts.childSessionId && opts.childSessionId !== session) variants.push({ name: 'child', headers: both(opts.childSessionId) });
+  variants.push(
+    { name: 'bearer', headers: { Authorization: `Bearer ${session}`, 'Accept-Language': LANG } },
+    { name: 'sessionid', headers: { sessionId: session, 'Accept-Language': LANG } },
+    { name: 'web', rawHeaders: true, headers: { ...WEB_HEADERS, ...both(session), 'Accept-Language': LANG } },
+    { name: 'web-bearer', rawHeaders: true, headers: { ...WEB_HEADERS, Authorization: `Bearer ${session}`, 'Accept-Language': LANG } },
+  );
+  if (opts.mdn) { const mdn = normalizeMdn(opts.mdn); variants.push({ name: 'mdn', query: `?mdn=${encodeURIComponent(mdn)}`, headers: { ...both(session), mdn } }); }
+  return variants;
+}
+async function dailyRequest(session, method, opts = {}, onlyVariant = null) {
+  let variants = dailyVariants(session, opts);
+  if (onlyVariant) variants = variants.filter((v) => v.name === onlyVariant);
+  const tried = [];
   let lastError = null;
-  for (const headers of variants) {
-    const res = await fetchJson(`${HOSTS.engine}/v3/treasurehunt/check-in`, { method, headers });
+  for (const variant of variants) {
+    tried.push(variant.name);
+    const res = await fetchJson(`${HOSTS.engine}/v3/treasurehunt/check-in${variant.query || ''}`, { method, headers: variant.headers, rawHeaders: Boolean(variant.rawHeaders) });
     const code = pick(res.json, 'code');
-    if (res.ok && accepted(pick(res.json, 'status')) && (method !== 'POST' || accepted(code))) return res;
+    if (res.ok && accepted(pick(res.json, 'status')) && (method !== 'POST' || accepted(code))) return { res, variant: variant.name };
     const message = rewardMessage(res.json, 'Check-in harian bermasalah.');
-    const detail = `HTTP ${res.status}${code !== undefined && code !== null ? `, kode ${code}` : ''}`;
+    const detail = `HTTP ${res.status}${code !== undefined && code !== null ? `, kode ${code}` : ''}; varian: ${tried.join(',')}`;
     lastError = Object.assign(new Error(`${message} (${detail})`), { status: method === 'POST' ? 409 : 502 });
     if (!/tidak valid|salah format|invalid|session|sesi/i.test(message) && res.status !== 400) break;
   }
   throw lastError;
 }
-async function getDailyCheckIn(session) { return normalizeDaily((await dailyRequest(session, 'GET')).json); }
-async function claimDailyCheckIn(session) {
-  const before = await getDailyCheckIn(session);
+async function getDailyCheckIn(session, opts = {}) { const { res, variant } = await dailyRequest(session, 'GET', opts, opts.onlyVariant || null); return { ...normalizeDaily(res.json), variant }; }
+async function claimDailyCheckIn(session, opts = {}) {
+  const before = await getDailyCheckIn(session, opts);
   if (!before.canClaim) throw Object.assign(new Error(before.message), { status: 409 });
-  const res = await dailyRequest(session, 'POST');
-  const daily = await getDailyCheckIn(session).catch(() => {
+  const { res } = await dailyRequest(session, 'POST', opts, before.variant);
+  const daily = await getDailyCheckIn(session, { ...opts, onlyVariant: before.variant }).catch(() => {
     const days = before.days.map((d) => ({ ...d, checked: d.day === before.day ? true : d.checked, current: false }));
     const next = days.find((d) => !d.checked) || null;
     if (next) next.current = true;
