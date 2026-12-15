@@ -1019,6 +1019,18 @@ function goToLogin() {
 
 $('btn-login-nav').addEventListener('click', goToLogin);
 
+function openCaraBeli(e) {
+  if (e) e.preventDefault();
+  const section = $('cara-beli');
+  section.classList.remove('hidden');
+  section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+document.querySelectorAll('a[href="#cara-beli"]').forEach((link) => link.addEventListener('click', openCaraBeli));
+function openCaraBeliFromHash() {
+  if (window.location.hash === '#cara-beli') openCaraBeli();
+}
+window.addEventListener('hashchange', openCaraBeliFromHash);
+
 async function enterApp() {
   await loadMe();
   hideLoading();
@@ -1238,4 +1250,5 @@ function handleDeepLink() {
     hideLoading();
   }
   handleDeepLink();
+  openCaraBeliFromHash();
 })();
