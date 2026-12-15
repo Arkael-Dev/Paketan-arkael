@@ -934,63 +934,48 @@ function normalizeDaily(json) {
     message: claimedToday ? (pickString(root, 'alreadyCheckInLabel') || 'Kamu sudah check-in hari ini.') : (pickString(root, 'description') || 'Belum check-in hari ini.'),
     days };
 }
-function dailyVariants(session, opts = {}) {
-  const both = (token) => ({ Authorization: `Bearer ${token}`, sessionId: token, 'Accept-Language': LANG });
-  const variants = [{ name: 'referensi', headers: both(session) }];
-  if (opts.childSessionId && opts.childSessionId !== session) variants.push({ name: 'child', headers: both(opts.childSessionId) });
-  variants.push(
-    { name: 'bearer', headers: { Authorization: `Bearer ${session}`, 'Accept-Language': LANG } },
-    { name: 'sessionid', headers: { sessionId: session, 'Accept-Language': LANG } },
-    { name: 'web', rawHeaders: true, headers: { ...WEB_HEADERS, ...both(session), 'Accept-Language': LANG } },
-    { name: 'web-bearer', rawHeaders: true, headers: { ...WEB_HEADERS, Authorization: `Bearer ${session}`, 'Accept-Language': LANG } },
-  );
-  if (opts.mdn) { const mdn = normalizeMdn(opts.mdn); variants.push({ name: 'mdn', query: `?mdn=${encodeURIComponent(mdn)}`, headers: { ...both(session), mdn } }); }
-  // Bentuk engine lain yang belum pernah dicoba live (semua varian di atas
-  // ditolak 400 "salah format" dari VPS, padahal request referensi sudah
-  // identik): Accept JSON eksplisit, skema Authorization Session seperti
-  // Paggr, query flag seperti smartpoin/status?smartpoin-status, tanpa
-  // Content-Type pada GET, dan token SmartPoin sebagai kredensial.
-  const noCt = { ...deviceHeaders(), ...both(session), Accept: 'application/json' };
-  delete noCt['Content-Type'];
-  variants.push(
-    { name: 'accept', headers: { ...both(session), Accept: 'application/json', 'Accept-Language': 'id-ID,id;q=0.9' } },
-    { name: 'session', headers: { Authorization: `Session ${session}`, sessionId: session, 'Accept-Language': LANG } },
-    { name: 'flag', query: '?check-in', headers: both(session) },
-    { name: 'no-ct', rawHeaders: true, headers: noCt },
-    { name: 'poin', poinToken: true },
-  );
-  return variants;
-}
-async function dailyRequest(session, method, opts = {}, onlyVariant = null) {
-  let variants = dailyVariants(session, opts);
-  if (onlyVariant) variants = variants.filter((v) => v.name === onlyVariant);
-  const tried = [];
-  let lastError = null;
-  for (const variant of variants) {
-    tried.push(variant.name);
-    let headers = variant.headers;
-    if (variant.poinToken) {
-      try {
-        const point = await pointAccess(session);
-        headers = { Authorization: `Bearer ${point.token}`, sessionId: point.token, 'Accept-Language': LANG };
-      } catch { continue; }
-    }
-    const res = await fetchJson(`${HOSTS.engine}/v3/treasurehunt/check-in${variant.query || ''}`, { method, headers, rawHeaders: Boolean(variant.rawHeaders) });
+// Persis referensi smatpren daily.ts: SATU request, header perangkat +
+// Authorization Bearer <session> + sessionId <session> + Accept-Language,
+// tanpa body. Varian semprot sebelumnya bukan dari referensi dan varian
+// terakhir (token SmartPoin) menimpa pesan error asli jadi "Session is
+// invalid" palsu. Pengecualian: sesi ditolak invalid/expired + ada
+// refresh token -> refresh sekali, ulangi request yang sama persis.
+async function dailyRequest(session, method, opts = {}) {
+  let current = session;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const res = await fetchJson(`${HOSTS.engine}/v3/treasurehunt/check-in`, {
+      method,
+      headers: { Authorization: `Bearer ${current}`, sessionId: current, 'Accept-Language': LANG },
+    });
     const code = pick(res.json, 'code');
-    if (res.ok && accepted(pick(res.json, 'status')) && (method !== 'POST' || accepted(code))) return { res, variant: variant.name };
+    if (res.ok && accepted(pick(res.json, 'status')) && (method !== 'POST' || accepted(code))) {
+      return { res, session: current };
+    }
     const message = rewardMessage(res.json, 'Check-in harian bermasalah.');
-    const detail = `HTTP ${res.status}${code !== undefined && code !== null ? `, kode ${code}` : ''}; varian: ${tried.join(',')}`;
-    lastError = Object.assign(new Error(`${message} (${detail})`), { status: method === 'POST' ? 409 : 502 });
-    if (!/tidak valid|salah format|invalid|session|sesi/i.test(message) && res.status !== 400) break;
+    const sessionRejected = /session is invalid|session.*expired|sesi.*(tidak valid|kedaluwarsa|berakhir)/i.test(message);
+    if (attempt === 0 && sessionRejected && opts.refreshToken) {
+      const login = await refreshAuth(opts.refreshToken, opts.mdn || '');
+      current = login.sessionId;
+      opts._session = current;
+      if (typeof opts.onRefreshed === 'function') { try { opts.onRefreshed(login); } catch { /* abaikan */ } }
+      continue;
+    }
+    const detail = `HTTP ${res.status}${code !== undefined && code !== null ? `, kode ${code}` : ''}`;
+    throw Object.assign(new Error(`${message} (${detail})`), { status: method === 'POST' ? 409 : 502 });
   }
-  throw lastError;
+  throw Object.assign(new Error('Check-in harian bermasalah.'), { status: 502 });
 }
-async function getDailyCheckIn(session, opts = {}) { const { res, variant } = await dailyRequest(session, 'GET', opts, opts.onlyVariant || null); return { ...normalizeDaily(res.json), variant }; }
+async function getDailyCheckIn(session, opts = {}) {
+  const { res, session: used } = await dailyRequest(session, 'GET', opts);
+  opts._session = used;
+  return normalizeDaily(res.json);
+}
 async function claimDailyCheckIn(session, opts = {}) {
   const before = await getDailyCheckIn(session, opts);
   if (!before.canClaim) throw Object.assign(new Error(before.message), { status: 409 });
-  const { res } = await dailyRequest(session, 'POST', opts, before.variant);
-  const daily = await getDailyCheckIn(session, { ...opts, onlyVariant: before.variant }).catch(() => {
+  const { res, session: used } = await dailyRequest(opts._session || session, 'POST', opts);
+  opts._session = used;
+  const daily = await getDailyCheckIn(used, opts).catch(() => {
     const days = before.days.map((d) => ({ ...d, checked: d.day === before.day ? true : d.checked, current: false }));
     const next = days.find((d) => !d.checked) || null;
     if (next) next.current = true;
@@ -999,7 +984,7 @@ async function claimDailyCheckIn(session, opts = {}) {
       message: 'Kamu sudah check-in hari ini.', days };
   });
   let remaining = null;
-  try { remaining = (await pointAccess(session)).points; } catch { /* abaikan */ }
+  try { remaining = (await pointAccess(opts._session || used)).points; } catch { /* abaikan */ }
   const msg = rewardMessage(res.json, '');
   return { success: true,
     message: msg && !/success|sukses/i.test(msg) ? msg

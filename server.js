@@ -32,7 +32,7 @@ const { createSkuStore, applyOverrides, cleanSku } = require('./sku-store');
 const { createStats, statsPage, wibDay } = require('./stats');
 
 /** SKU khusus admin: terlihat semua, beli terkunci biaya admin. */
-const ADMIN_ONLY_SKUS = ['UNL40K28D5G_CLM', 'UNL45K28D5G_CLM', 'UNL50K28D5G_CLM', 'UNL55K28D5G_CLM', 'UNL60K28D5G_CLM', 'UNL65K28D5G_CLM', 'UNL70K28D5G_CLM', 'UNL75K28D5G_CLM', 'UNL80K28D5G_CLM', 'UNL85K28D5G_CLM'];
+const ADMIN_ONLY_SKUS = ['UNL40K28D5G_CLM', 'UNL45K28D5G_CLM', 'UNL50K28D5G_CLM', 'UNL55K28D5G_CLM', 'UNL60K28D5G_CLM', 'UNL65K28D5G_CLM', 'UNL70K28D5G_CLM', 'UNL75K28D5G_CLM', 'UNL80K28D5G_CLM', 'UNL85K28D5G_CLM', 'UNL90K28D5G_CLM'];
 
 /** Biaya admin default untuk paket khusus admin (env ADMIN_FEE). */
 const DEFAULT_ADMIN_FEE = 5000;
@@ -154,6 +154,7 @@ function publicSku(sku, adminFee) {
     price: Number(sku.price) || 0,
     validity: sku.validity || '',
     quota: sku.quota || '',
+    recurring: Boolean(sku.recurring),
     hotRank: Number(sku.hotRank) || 0,
     canPayPulsa: catalog.canPayPulsa(sku),
     adminOnly,
@@ -331,7 +332,7 @@ function createServer(options = {}) {
     let cookieHeader = null;
     const nowSec = Math.floor(Date.now() / 1000);
     const exp = Number(session.sessionExp) || 0;
-    if (session.refreshToken && ((exp && exp - nowSec < 120) || session.childSessionId === undefined)) {
+    if (session.refreshToken && (exp - nowSec < 120 || session.childSessionId === undefined)) {
       try {
         const refreshed = await smartfren.refreshAuth(session.refreshToken, session.mdn);
         current = {
@@ -416,7 +417,7 @@ function createServer(options = {}) {
         live && typeof live.tncUrl === 'string' && /^https?:\/\//i.test(live.tncUrl)
           ? live.tncUrl
           : null,
-      recurring: Boolean(live && live.recurring),
+      recurring: Boolean((live && live.recurring) || (catalogSku && catalogSku.recurring)),
       canPayPulsa: base ? base.canPayPulsa : true,
       adminOnly: isAdminOnlyCode(code),
       adminFee: isAdminOnlyCode(code) ? adminFee : null,
@@ -924,17 +925,38 @@ function createServer(options = {}) {
     const result = await smartfren.redeemReward(auth.session.sessionId, Number(id));
     sendJson(res, 200, { ok: true, ...result }, authHeaders(auth));
   }
+  function dailyOpts(req, auth, box) {
+    return {
+      mdn: auth.session.mdn,
+      refreshToken: auth.session.refreshToken || null,
+      onRefreshed(login) {
+        box.session = {
+          mdn: smartfren.normalizeMdn(login.mdn || auth.session.mdn),
+          refreshToken: login.refreshToken || auth.session.refreshToken,
+          sessionId: login.sessionId,
+          childSessionId: login.childSessionId || null,
+          sessionExp: login.sessionExp,
+        };
+      },
+    };
+  }
+  function dailyHeaders(req, auth, box) {
+    if (!box.session) return authHeaders(auth);
+    return { 'Set-Cookie': sessionCookieHeader(req, encryptSession(box.session, sessionSecret), COOKIE_MAX_AGE) };
+  }
   async function handleDaily(req, res) {
     const auth = await requireLogin(req, res); if (!auth) return;
-    const daily = await smartfren.getDailyCheckIn(auth.session.sessionId, { mdn: auth.session.mdn, childSessionId: auth.session.childSessionId });
-    sendJson(res, 200, { ok: true, daily }, authHeaders(auth));
+    const box = {};
+    const daily = await smartfren.getDailyCheckIn(auth.session.sessionId, dailyOpts(req, auth, box));
+    sendJson(res, 200, { ok: true, daily }, dailyHeaders(req, auth, box));
   }
   async function handleDailyClaim(req, res) {
     const auth = await requireLogin(req, res); if (!auth) return;
     const body = await readJsonBody(req);
     if (body.confirm !== true) return sendError(res, 400, 'Konfirmasi klaim wajib.');
-    const result = await smartfren.claimDailyCheckIn(auth.session.sessionId, { mdn: auth.session.mdn, childSessionId: auth.session.childSessionId });
-    sendJson(res, 200, { ok: true, ...result }, authHeaders(auth));
+    const box = {};
+    const result = await smartfren.claimDailyCheckIn(auth.session.sessionId, dailyOpts(req, auth, box));
+    sendJson(res, 200, { ok: true, ...result }, dailyHeaders(req, auth, box));
   }
   async function handleHistory(req, res, url) {
     const auth = await requireLogin(req, res); if (!auth) return;

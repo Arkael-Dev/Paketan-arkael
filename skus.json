@@ -2868,5 +2868,33 @@
     "recurring": false,
     "purchaseModes": "balance|pulsa",
     "hotRank": 0
+  },
+  {
+    "code": "UNLSSH28D",
+    "name": "Unlimited | mySF Spesial",
+    "category": "Package Detail",
+    "subcategory": "",
+    "price": 45000,
+    "validity": "28 Hari",
+    "quota": "Hemat Sepuasnya · Batas Harian Akumulatif 0.5GB/Hari · Internet sepuasnya hingga 2Mbps setelah batas harian habis · Nelpon sesama SMARTFREN, XL, AXIS sepuasnya · Nelpon ke semua operator 10 menit",
+    "packType": "0",
+    "addon": false,
+    "recurring": true,
+    "purchaseModes": "balance|pulsa",
+    "hotRank": 0
+  },
+  {
+    "code": "UNL90K28D5G_CLM",
+    "name": "SPECIAL Boom! Unlimited",
+    "category": "Package Detail",
+    "subcategory": "",
+    "price": 90000,
+    "validity": "28 Hari",
+    "quota": "Sepuasnya Tanpa Batasan Kuota/Kecepatan",
+    "packType": "0",
+    "addon": false,
+    "recurring": false,
+    "purchaseModes": "balance|pulsa",
+    "hotRank": 0
   }
 ]

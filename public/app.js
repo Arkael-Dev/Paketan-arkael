@@ -1041,7 +1041,7 @@ function applyTheme(theme) {
 function toggleTheme() { applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'); }
 $('btn-theme').addEventListener('click', toggleTheme);
 $('btn-theme-2').addEventListener('click', toggleTheme);
-try { applyTheme(localStorage.getItem('arkaelPaketTheme') === 'light' ? 'light' : 'dark'); } catch { applyTheme('dark'); }
+try { applyTheme(localStorage.getItem('arkaelPaketTheme') === 'dark' ? 'dark' : 'light'); } catch { applyTheme('light'); }
 
 function rawPanel(raw) {
   if (!raw) return '';
