@@ -116,7 +116,6 @@ async function fetchJson(url, spec = {}) {
       : typeof spec.body === 'string'
         ? spec.body
         : JSON.stringify(spec.body);
-  if (body === undefined) delete headers['Content-Type'];
   let response;
   try {
     response = await fetch(url, {
@@ -942,7 +941,7 @@ async function claimDailyCheckIn(session) {
   const before = await getDailyCheckIn(session);
   if (!before.canClaim) throw Object.assign(new Error(before.message), { status: 409 });
   const res = await fetchJson(`${HOSTS.engine}/v3/treasurehunt/check-in`, {
-    method: 'POST', headers: { Authorization: `Bearer ${session}`, sessionId: session, 'Accept-Language': LANG }, body: {},
+    method: 'POST', headers: { Authorization: `Bearer ${session}`, sessionId: session, 'Accept-Language': LANG },
   });
   if (!res.ok || !accepted(pick(res.json, 'status')) || !accepted(pick(res.json, 'code'))) {
     throw Object.assign(new Error(rewardMessage(res.json, 'Check-in gagal. Coba lagi.')), { status: 409 });
