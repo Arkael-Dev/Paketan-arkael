@@ -387,11 +387,23 @@ function createServer(options = {}) {
     }
     const base = catalogSku ? publicSku(catalogSku, adminFee) : null;
     const price = live ? Number(live.price) || 0 : base.price;
+    const detailCode = (live && live.code) || (base && base.code) || code;
+    const detailName = (live && live.name) || (base && base.name) || code;
+    const detailSubcategory = (base && base.subcategory) || (live && live.subcategory) || '';
+    const isUnlimited =
+      /unlimited/i.test(String(detailName)) ||
+      String(detailSubcategory).toLowerCase() === 'unlimited';
     return {
-      code: (live && live.code) || (base && base.code) || code,
-      name: (live && live.name) || (base && base.name) || code,
+      code: detailCode,
+      name: detailName,
       category: (base && base.category) || (live && live.category) || '',
-      subcategory: (base && base.subcategory) || (live && live.subcategory) || '',
+      subcategory: detailSubcategory,
+      // Deeplink mySF KHUSUS ADMIN: user biasa/tamu tidak menerima tautan
+      // ini sama sekali karena bisa bypass biaya admin.
+      mysfUrl:
+        auth && auth.isAdmin && isUnlimited
+          ? 'https://mysf.id/buy:internet:volume:' + encodeURIComponent(detailCode)
+          : null,
       price,
       catalogPrice: base ? base.price : price,
       priceSource: live ? 'live' : 'catalog',

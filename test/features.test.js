@@ -59,4 +59,4 @@ test('klaim harian web sesi invalid: satu request, error asli, tanpa refresh-ula
   assert.equal(calls[0].init.headers.sessionId,'stale-token');
  }finally{global.fetch=realFetch;}});
 
-test('tombol Buka di mySF di detail paket Unlimited web',()=>{const app=fs.readFileSync(path.join(__dirname,'..','public','app.js'),'utf8');assert.ok(app.includes('Buka di mySF'));assert.ok(app.includes("'https://mysf.id/buy:internet:volume:' + encodeURIComponent(pkg.code)"));assert.ok(app.includes('isUnlimitedPkg(pkg)'));});
+test('tombol Buka di mySF web khusus admin, tidak untuk user biasa/tamu',()=>{const app=fs.readFileSync(path.join(__dirname,'..','public','app.js'),'utf8');const server=fs.readFileSync(path.join(__dirname,'..','server.js'),'utf8');assert.ok(app.includes('Buka di mySF'));assert.ok(app.includes('isAdmin && pkg.mysfUrl'));assert.ok(!app.includes('mysf.id'));assert.ok(server.includes('auth && auth.isAdmin && isUnlimited'));});
