@@ -930,27 +930,50 @@ function normalizeDaily(json) {
     days };
 }
 async function dailyRequest(session, method) {
-  const res = await fetchJson(`${HOSTS.engine}/v3/treasurehunt/check-in`, {
-    method, headers: { Authorization: `Bearer ${session}`, sessionId: session, 'Accept-Language': LANG },
-  });
-  if (!res.ok || !accepted(pick(res.json, 'status'))) throw new Error(rewardMessage(res.json, 'Check-in harian bermasalah.'));
-  return res.json;
+  // Bentuk pertama persis referensi smatpren (Bearer + sessionId). Live di VPS
+  // bentuk itu ditolak "Request tidak valid atau salah format", sedangkan
+  // endpoint engine yang sama (smartpoin/status) jalan dengan Bearer saja
+  // tanpa sessionId. Jadi bila ditolak soal format/sesi, coba bentuk Bearer
+  // saja, lalu sessionId saja, sebelum menyerah.
+  const variants = [
+    { Authorization: `Bearer ${session}`, sessionId: session, 'Accept-Language': LANG },
+    { Authorization: `Bearer ${session}`, 'Accept-Language': LANG },
+    { sessionId: session, 'Accept-Language': LANG },
+  ];
+  let lastError = null;
+  for (const headers of variants) {
+    const res = await fetchJson(`${HOSTS.engine}/v3/treasurehunt/check-in`, { method, headers });
+    const code = pick(res.json, 'code');
+    if (res.ok && accepted(pick(res.json, 'status')) && (method !== 'POST' || accepted(code))) return res;
+    const message = rewardMessage(res.json, 'Check-in harian bermasalah.');
+    const detail = `HTTP ${res.status}${code !== undefined && code !== null ? `, kode ${code}` : ''}`;
+    lastError = Object.assign(new Error(`${message} (${detail})`), { status: method === 'POST' ? 409 : 502 });
+    if (!/tidak valid|salah format|invalid|session|sesi/i.test(message) && res.status !== 400) break;
+  }
+  throw lastError;
 }
-async function getDailyCheckIn(session) { return normalizeDaily(await dailyRequest(session, 'GET')); }
+async function getDailyCheckIn(session) { return normalizeDaily((await dailyRequest(session, 'GET')).json); }
 async function claimDailyCheckIn(session) {
   const before = await getDailyCheckIn(session);
   if (!before.canClaim) throw Object.assign(new Error(before.message), { status: 409 });
-  const res = await fetchJson(`${HOSTS.engine}/v3/treasurehunt/check-in`, {
-    method: 'POST', headers: { Authorization: `Bearer ${session}`, sessionId: session, 'Accept-Language': LANG },
+  const res = await dailyRequest(session, 'POST');
+  const daily = await getDailyCheckIn(session).catch(() => {
+    const days = before.days.map((d) => ({ ...d, checked: d.day === before.day ? true : d.checked, current: false }));
+    const next = days.find((d) => !d.checked) || null;
+    if (next) next.current = true;
+    return { ...before, canClaim: false, claimedToday: true,
+      day: next ? next.day : null, nextPoints: next ? next.points : null,
+      message: 'Kamu sudah check-in hari ini.', days };
   });
-  if (!res.ok || !accepted(pick(res.json, 'status')) || !accepted(pick(res.json, 'code'))) {
-    throw Object.assign(new Error(rewardMessage(res.json, 'Check-in gagal. Coba lagi.')), { status: 409 });
-  }
-  const daily = await getDailyCheckIn(session).catch(() => ({ ...before, canClaim: false, claimedToday: true, message: 'Kamu sudah check-in hari ini.' }));
   let remaining = null;
   try { remaining = (await pointAccess(session)).points; } catch { /* abaikan */ }
-  return { success: true, message: before.nextPoints !== null ? `Check-in berhasil. +${before.nextPoints} poin.` : 'Check-in berhasil.',
-    pointsAwarded: before.nextPoints, pointsRemaining: remaining, daily, raw: sanitizeUpstream(res.json) };
+  const msg = rewardMessage(res.json, '');
+  return { success: true,
+    message: msg && !/success|sukses/i.test(msg) ? msg
+      : before.nextPoints !== null ? `Check-in berhasil. +${before.nextPoints} poin.` : 'Check-in berhasil.',
+    pointsAwarded: before.nextPoints, pointsRemaining: remaining,
+    pointsRemainingLabel: remaining === null ? null : `${remaining.toLocaleString('id-ID')} poin`,
+    daily, raw: sanitizeUpstream(res.json) };
 }
 
 
