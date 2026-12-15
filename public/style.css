@@ -1147,12 +1147,6 @@ body{background:
 .brand-sub{color:#7dd3fc}
 .hero-title-accent{background:var(--gradient);-webkit-background-clip:text;background-clip:text;color:transparent}
 .btn-primary{background:var(--gradient);color:#08111f;border:none;font-weight:800}
-.pkg-card{border-top:3px solid #22d3ee}
-.pkg-card:nth-child(6n+2){border-top-color:#818cf8}.pkg-card:nth-child(6n+3){border-top-color:#e879f9}
-.pkg-card:nth-child(6n+4){border-top-color:#34d399}.pkg-card:nth-child(6n+5){border-top-color:#fbbf24}
-.pkg-card:nth-child(6n+6){border-top-color:#fb7185}
-.pkg-price{color:#7dd3fc}.pkg-card:nth-child(6n+3) .pkg-price{color:#f0abfc}
-.pkg-card:nth-child(6n+4) .pkg-price{color:#6ee7b7}.pkg-card:nth-child(6n+5) .pkg-price{color:#fcd34d}
 .tab-indicator{background:var(--gradient)}
 .chip.active{background:linear-gradient(120deg,#0ea5e9,#6366f1);color:#fff;border-color:transparent}
 .step-card:nth-child(1){border-top:3px solid #22d3ee}.step-card:nth-child(2){border-top:3px solid #e879f9}.step-card:nth-child(3){border-top:3px solid #fbbf24}
@@ -1194,10 +1188,6 @@ html[data-theme="light"] .card,html[data-theme="light"] .pkg-card,html[data-them
 @media (max-width:640px){.topnav{display:none}.history-row{align-items:flex-start}.poin-head{gap:16px}}
 /* Kontras tema terang */
 html[data-theme="light"] h1,html[data-theme="light"] h2,html[data-theme="light"] h3,html[data-theme="light"] .hero-title,html[data-theme="light"] .section-title,html[data-theme="light"] .pkg-name,html[data-theme="light"] .brand-name{color:#0f1e33}
-html[data-theme="light"] .pkg-card:nth-child(6n+3) .pkg-price{color:#a21caf}
-html[data-theme="light"] .pkg-card:nth-child(6n+4) .pkg-price{color:#047857}
-html[data-theme="light"] .pkg-card:nth-child(6n+5) .pkg-price{color:#b45309}
-html[data-theme="light"] .pkg-card:nth-child(6n+6) .pkg-price{color:#be123c}
 html[data-theme="light"] .badge,html[data-theme="light"] .pkg-badge{background:#e0e7ff;color:#3730a3}
 html[data-theme="light"] .tab,html[data-theme="light"] .chip{color:#334e6e;background:#fff}
 html[data-theme="light"] .tab.active,html[data-theme="light"] .chip.active{color:#fff}
@@ -1382,3 +1372,39 @@ html[data-theme="dark"] .daily-day{background:#0a1e38}
   .jla-foot-in{grid-template-columns:minmax(0,1fr);gap:28px}.footer{padding:0 18px}
 }
 @media(max-width:480px){.jla-topbar .jla-right{display:none}.brand-name{font-size:18px}}
+
+/* ===== Katalog rapi gaya JLA: kartu/tab tidak terpotong, harga satu warna ===== */
+html,body{overflow-x:clip}
+.container,.catalog,.panel,.grid,.tabs,.list-box,.card{max-width:100%;min-width:0}
+.hero{max-width:100vw}
+.grid{grid-template-columns:repeat(auto-fill,minmax(min(230px,100%),1fr))}
+.pkg-card{min-width:0;max-width:100%}
+.pkg-name,.pkg-meta,.pkg-price{overflow-wrap:break-word}
+.pkg-card .pkg-price{color:var(--jla-blue-d)}
+html[data-theme="dark"] .pkg-card .pkg-price{color:#7dd3fc}
+.tab-indicator{display:none}
+.tab.active{background:var(--jla-blue);color:#fff;border-color:var(--jla-blue)}
+.tab.active:hover{background:var(--jla-blue-d);color:#fff}
+.history-row{min-width:0}
+.history-row>*{min-width:0;overflow-wrap:anywhere}
+.search-row{min-width:0}
+.search-row .btn{flex:0 0 auto}
+.pager{flex-wrap:wrap}
+@media(max-width:760px){
+  .tabs{flex-wrap:wrap;overflow-x:visible}
+  .tab{flex:1 1 30%;padding:10px 6px;font-size:.9rem;text-align:center;white-space:nowrap}
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .pkg-card{padding:14px}
+  .pkg-name{min-height:2.6em;font-size:.95rem}
+  .pkg-price{font-size:1.08rem}
+  .pkg-validity{font-size:.85rem;padding:3px 10px}
+  .pkg-cta{padding:6px 12px;font-size:.82rem}
+  .topbar-inner{flex-wrap:wrap}
+  .topbar-actions{margin-left:auto}
+  .account-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:360px){
+  .grid{grid-template-columns:minmax(0,1fr)}
+  .pkg-name{min-height:0}
+  .tab{flex-basis:45%}
+}

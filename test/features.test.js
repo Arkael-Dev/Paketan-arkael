@@ -60,3 +60,5 @@ test('klaim harian web sesi invalid: satu request, error asli, tanpa refresh-ula
  }finally{global.fetch=realFetch;}});
 
 test('tombol Buka di mySF web khusus admin, tidak untuk user biasa/tamu',()=>{const app=fs.readFileSync(path.join(__dirname,'..','public','app.js'),'utf8');const server=fs.readFileSync(path.join(__dirname,'..','server.js'),'utf8');assert.ok(app.includes('Buka di mySF'));assert.ok(app.includes('isAdmin && pkg.mysfUrl'));assert.ok(!app.includes('mysf.id'));assert.ok(server.includes('auth && auth.isAdmin && isUnlimited'));});
+
+test('katalog JLA rapi: harga satu warna, tab tidak terpotong, grid HP 2 kolom',()=>{const css=fs.readFileSync(path.join(__dirname,'..','public','style.css'),'utf8');assert.ok(!css.includes('.pkg-card:nth-child'));assert.ok(css.includes('.pkg-card .pkg-price{color:var(--jla-blue-d)}'));assert.ok(css.includes('.tab.active{background:var(--jla-blue)'));assert.ok(css.includes('.tabs{flex-wrap:wrap;overflow-x:visible}'));assert.ok(css.includes('grid-template-columns:repeat(2,minmax(0,1fr))'));});
