@@ -29,6 +29,7 @@ const defaultSmartfren = require('./smartfren');
 const catalog = require('./catalog');
 const { createOrdersStore } = require('./orders');
 const { createSkuStore, applyOverrides, cleanSku } = require('./sku-store');
+const { createStats, statsPage, wibDay } = require('./stats');
 
 /** SKU khusus admin: terlihat semua, beli terkunci biaya admin. */
 const ADMIN_ONLY_SKUS = ['UNL40K28D5G_CLM', 'UNL50K28D5G_CLM'];
@@ -234,6 +235,11 @@ function createServer(options = {}) {
       : DEFAULT_ADMIN_FEE;
   const orders = options.orders || createOrdersStore({ file: options.ordersFile });
   const skuStore = options.skuStore || createSkuStore({ file: options.skuStoreFile });
+  /* Statistik trafik domain ini saja (layanan terpisah dari Clipper+AI). */
+  const webStats = createStats({
+    domains: ['arkaelpaket.us.ci'],
+    file: options.statsFile || process.env.STATS_FILE || undefined,
+  });
   function effectiveSkus() {
     return applyOverrides(catalog.all(), skuStore.data())
       .filter((sku) => catalog.isBuyable(sku))
@@ -1030,6 +1036,35 @@ function createServer(options = {}) {
     const url = new URL(req.url || '/', 'http://localhost');
     const pathname = url.pathname;
     try {
+      webStats.hit(req.headers['x-forwarded-host'] || req.headers.host, String(req.headers['cf-connecting-ip'] || '').trim() || clientIp(req), pathname);
+      if (pathname === '/stats' && req.method === 'GET') {
+        const body = statsPage('Arkael Paket');
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Length': Buffer.byteLength(body),
+          'Cache-Control': 'no-store',
+          'X-Robots-Tag': 'noindex, nofollow',
+        });
+        return res.end(body);
+      }
+      if (pathname === '/api/admin/stats' && req.method === 'GET') {
+        const auth = await requireAuth(req);
+        if (!auth || !auth.isAdmin) return sendError(res, 401, 'unauthorized');
+        const hariIni = wibDay();
+        const semua = orders.all();
+        const hari = semua.filter((o) => wibDay(Date.parse(o.createdAt || '')) === hariIni);
+        return sendJson(res, 200, {
+          ok: true,
+          ...webStats.snapshot(),
+          pemakaian: {
+            'Order biaya admin hari ini': hari.length,
+            'Order disetujui hari ini': hari.filter((o) => o.status === 'approved' || o.status === 'used').length,
+            'Order menunggu bukti': semua.filter((o) => o.status === 'pending_proof').length,
+            'Order menunggu keputusan': semua.filter((o) => o.status === 'proof_received').length,
+          },
+          catatan: 'Clipper + AI: statistiknya di https://arkaelcliper.us.ci/stats (token dev).',
+        }, authHeaders(auth));
+      }
       if (pathname === '/api/health' && req.method === 'GET') {
         return sendJson(res, 200, { ok: true, service: 'arkael-paket' });
       }
