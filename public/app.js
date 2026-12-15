@@ -529,6 +529,17 @@ $('form-admin-sku').addEventListener('submit', async (event) => {
   }
 });
 
+function isUnlimitedPkg(pkg) {
+  return (
+    /unlimited/i.test(String((pkg && pkg.name) || '')) ||
+    String((pkg && pkg.subcategory) || '').toLowerCase() === 'unlimited'
+  );
+}
+
+function mysfDeeplink(pkg) {
+  return 'https://mysf.id/buy:internet:volume:' + encodeURIComponent(pkg.code);
+}
+
 function renderDetail(pkg, balance) {
   state.detail = pkg;
   const isAdmin = Boolean(state.me && state.me.isAdmin);
@@ -639,7 +650,12 @@ function renderDetail(pkg, balance) {
     '<div class="detail-rows">' +
     rows.map((r) => '<div class="detail-row"><span>' + r[0] + '</span><span>' + r[1] + '</span></div>').join('') +
     '</div>' +
-    payArea,
+    payArea +
+    (isUnlimitedPkg(pkg)
+      ? '<a class="btn btn-block" href="' + esc(mysfDeeplink(pkg)) +
+        '" target="_blank" rel="noopener">Buka di mySF</a>' +
+        '<p class="pay-note">Membuka detail paket ini di aplikasi mySF.</p>'
+      : ''),
   );
 
   const btnLoginToBuy = $('btn-login-to-buy');

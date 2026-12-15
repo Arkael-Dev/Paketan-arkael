@@ -40,3 +40,23 @@ test('admin CRUD SKU langsung tampil, non-admin ditolak, UNL50 tampil tamu UNL40
  assert.ok(!codes.includes('UNL40K28D5G_CLM'));
  const detail50=await fetch(base+'/api/package/UNL50K28D5G_CLM');assert.equal(detail50.status,200);
  assert.equal((await fetch(base+'/api/package/UNL40K28D5G_CLM')).status,404);});
+test('klaim harian web satu request persis referensi, error asli utuh',async()=>{
+ const realFetch=global.fetch;const calls=[];
+ global.fetch=async(url,init={})=>{calls.push({url:String(url),init});
+  return{ok:false,status:400,text:async()=>JSON.stringify({code:400,message:'Request tidak valid atau salah format'})};};
+ try{await assert.rejects(sf.getDailyCheckIn('main-token'),
+  /Request tidak valid atau salah format \(HTTP 400, kode 400\)$/);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].init.headers.sessionId,'main-token');
+ }finally{global.fetch=realFetch;}});
+test('klaim harian web sesi invalid: satu request, error asli, tanpa refresh-ulang',async()=>{
+ const realFetch=global.fetch;const calls=[];
+ global.fetch=async(url,init={})=>{calls.push({url:String(url),init});
+  return{ok:false,status:400,text:async()=>JSON.stringify({code:400,message:'Session is invalid or has expired'})};};
+ try{await assert.rejects(sf.getDailyCheckIn('stale-token'),
+  /Session is invalid or has expired \(HTTP 400, kode 400\)$/);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].init.headers.sessionId,'stale-token');
+ }finally{global.fetch=realFetch;}});
+
+test('tombol Buka di mySF di detail paket Unlimited web',()=>{const app=fs.readFileSync(path.join(__dirname,'..','public','app.js'),'utf8');assert.ok(app.includes('Buka di mySF'));assert.ok(app.includes("'https://mysf.id/buy:internet:volume:' + encodeURIComponent(pkg.code)"));assert.ok(app.includes('isUnlimitedPkg(pkg)'));});
