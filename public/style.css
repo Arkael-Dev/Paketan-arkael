@@ -1477,3 +1477,10 @@ body{padding-bottom:96px}
 .dot-xl{right:0;background:#0057b8;animation-name:tembak-fly-rev;animation-delay:.7s}
 @keyframes tembak-fly{0%{left:0;opacity:0}15%{opacity:1}85%{opacity:1}100%{left:calc(100% - 12px);opacity:0}}
 @keyframes tembak-fly-rev{0%{right:0;opacity:0}15%{opacity:1}85%{opacity:1}100%{right:calc(100% - 12px);opacity:0}}
+.tembak-anim{width:100%;min-height:76px}
+.tembak-logo{width:48px;height:48px;border-radius:14px;font-size:1rem}
+.tembak-phone{width:44px;height:62px}
+.tembak-label{flex:0 1 220px}
+.chip.active{background:var(--jla-blue)!important;color:#fff!important;border-color:var(--jla-blue)!important}
+a.card{text-decoration:none!important;color:inherit!important}
+a.card h3,a.card p{text-decoration:none!important}
