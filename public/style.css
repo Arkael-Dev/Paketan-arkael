@@ -1565,3 +1565,32 @@ body{font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
   .catalog{padding-top:22px;padding-bottom:22px}
   .grid{gap:12px}
 }
+
+/* Referensi myXL/mySF: beranda aplikasi, ringkas, menu cepat */
+@media(max-width:760px){
+  .jla-topbar{display:none}
+  .hero{padding:18px 0 14px}
+  .hero-badge{height:32px;padding:0 12px;font-size:.8rem}
+  .hero-title{font-size:1.72rem;margin:12px 0 8px}
+  .hero-subtitle{font-size:.92rem}
+  .jla-chips{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:14px 0}
+  .jla-chip{justify-content:center;height:38px;font-size:.8rem}
+  .hero-cta{gap:8px}
+  .hero-cta .btn-hero{height:46px;font-size:.95rem}
+  .paket-marquee{margin:12px -16px 2px;padding:6px 16px;mask-image:none}
+  .marquee-card{width:82vw;max-width:300px;min-height:68px}
+  .marquee-brand{width:56px;height:34px}
+  .marquee-card>span{font-size:.86rem;overflow-wrap:anywhere}
+  .hero-info{font-size:.84rem;line-height:1.5}
+  .jla-stats{margin-top:14px}
+  .bottom-nav{bottom:calc(10px + env(safe-area-inset-bottom));padding-bottom:8px}
+  .bottom-nav button{font-size:.74rem}
+  body{padding-bottom:calc(92px + env(safe-area-inset-bottom))}
+  .catalog h2{font-size:1.35rem}
+  .grid{grid-template-columns:1fr 1fr}
+  .grid .card{padding:14px}
+  .grid .card h3{font-size:.95rem;line-height:1.3}
+  .grid .card .muted{font-size:.82rem;line-height:1.45}
+  .grid .card .btn{width:100%;padding:0 8px;height:40px;font-size:.82rem}
+}
+@media(max-width:420px){.grid{grid-template-columns:1fr 1fr}}
