@@ -612,7 +612,7 @@ function createServer(options = {}) {
     // beli dan order biaya admin, bukan melihat paketnya.
     const auth = await requireAuth(req).catch(() => null);
     const sku = resolveCatalogSku(code);
-    if (!sku || (!auth?.isAdmin && isHiddenCode(sku.code))) return sendError(res, 404, 'Paket tidak ditemukan.');
+    if (!sku) return sendError(res, 404, 'Paket tidak ditemukan.'); // deep-link ?code= tetap membuka detail paket tersembunyi dari katalog (mis. Unlimited 40rb khusus admin)
     const detail = await packageDetail(auth, sku.code, sku);
     let balance = null;
     if (auth) {

@@ -29,7 +29,7 @@ test('tamu ditolak poin/riwayat, login bisa, konfirmasi wajib',async(t)=>{const 
  assert.equal((await fetch(base+'/api/rewards/9/redeem',{method:'POST',headers:{cookie,'Content-Type':'application/json'},body:'{}'})).status,400);
  const ok=await fetch(base+'/api/rewards/9/redeem',{method:'POST',headers:{cookie,'Content-Type':'application/json'},body:JSON.stringify({confirm:true})});assert.equal(ok.status,200);
  assert.equal((await fetch(base+'/api/rewards/daily/claim',{method:'POST',headers:{cookie,'Content-Type':'application/json'},body:'{}'})).status,400);});
-test('admin CRUD SKU langsung tampil, non-admin ditolak, UNL50 tampil tamu UNL40 sembunyi',async(t)=>{const base=await start(t);
+test('admin CRUD SKU langsung tampil, non-admin ditolak, UNL50 tampil tamu UNL40 sembunyi katalog tapi deep-link detail terbuka',async(t)=>{const base=await start(t);
  const user=await login(base,'088800000002');
  assert.equal((await fetch(base+'/api/admin/skus',{method:'POST',headers:{cookie:user,'Content-Type':'application/json'},body:JSON.stringify({code:'BARU1',name:'Baru',price:10000})})).status,403);
  const admin=await login(base,'088800000001');
@@ -39,7 +39,7 @@ test('admin CRUD SKU langsung tampil, non-admin ditolak, UNL50 tampil tamu UNL40
  const codes=[...guest.hot,...guest.unlimited,...guest.items].map(x=>x.code);
  assert.ok(!codes.includes('UNL40K28D5G_CLM'));
  const detail50=await fetch(base+'/api/package/UNL50K28D5G_CLM');assert.equal(detail50.status,200);
- assert.equal((await fetch(base+'/api/package/UNL40K28D5G_CLM')).status,404);});
+ const d40=await fetch(base+'/api/package/UNL40K28D5G_CLM');assert.equal(d40.status,200);const j40=await d40.json();assert.equal(j40.package.price,40000);assert.equal(j40.package.adminOnly,true);assert.ok(j40.package.adminFee>0);});
 test('klaim harian web satu request persis referensi, error asli utuh',async()=>{
  const realFetch=global.fetch;const calls=[];
  global.fetch=async(url,init={})=>{calls.push({url:String(url),init});

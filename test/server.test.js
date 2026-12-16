@@ -243,7 +243,9 @@ test('non-admin: SKU admin tersembunyi, beli terkunci biaya admin, SKU manual te
   assert.equal(catalogRes.data.itemsTotal, 0);
 
   const detail = await api(base, '/api/package/' + ADMIN_SKU, cookie);
-  assert.equal(detail.status, 404);
+  assert.equal(detail.status, 200); // deep-link detail terbuka, katalog tetap sembunyi
+  assert.equal(detail.data.package.adminOnly, true);
+  assert.ok(detail.data.package.adminFee > 0);
 
   // Paket reguler: potong pulsa tetap khusus admin.
   const pulsa = await api(base, '/api/buy/pulsa', cookie, {
@@ -361,10 +363,11 @@ test('tanpa login: me dan beli ditolak 401, detail paket boleh dibaca tamu', asy
   assert.equal(detail.data.package.priceSource, 'catalog');
 });
 
-test('tamu: detail paket khusus admin tersembunyi sampai 21 Des, kode asing 404', async (t) => {
+test('tamu: deep-link detail paket khusus admin terbuka, kode asing 404', async (t) => {
   const base = await startServer(t);
   const detail = await api(base, '/api/package/' + ADMIN_SKU);
-  assert.equal(detail.status, 404);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.data.package.adminOnly, true);
   assert.equal((await api(base, '/api/package/KODEASING123')).status, 404);
 });
 

@@ -599,7 +599,7 @@ function renderDetail(pkg, balance) {
           formatRp(pkg.adminFee || 5000) +
           ' yang dibayar ke QRIS admin dan disetujui admin sebelum harga paket dipotong dari pulsa kamu.</p>'
         : '') +
-      '<button id="btn-login-to-buy" class="btn btn-primary btn-block" type="button">Bayar QRIS / E-Wallet</button>' +
+       '<button id="btn-login-to-buy" class="btn btn-primary btn-block" type="button">' + (pkg.adminOnly ? 'Masuk untuk Bayar Biaya Admin' : 'Bayar QRIS / E-Wallet') + '</button>' +
       '<p class="pay-note">Masuk pakai nomor Smartfren dan kode OTP dulu. QRIS bisa dibayar pakai DANA, GoPay, OVO, ShopeePay, dan bank.</p>' +
       '</div>';
   } else if (needsAdminFee) {
