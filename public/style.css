@@ -1635,3 +1635,4 @@ html[data-theme="dark"] .hero-people figcaption span{color:#c3d7f2}
   .jla-chip{height:34px;font-size:.78rem}
   .hero-title{font-size:1.55rem}
 }
+@media(max-width:760px){.bottom-nav{bottom:calc(18px + env(safe-area-inset-bottom))}body{padding-bottom:calc(104px + env(safe-area-inset-bottom))}}
