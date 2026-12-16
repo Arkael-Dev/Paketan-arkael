@@ -1056,7 +1056,7 @@ async function enterApp() {
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
   try { localStorage.setItem('arkaelPaketTheme', theme); } catch {}
-  $('btn-theme').textContent = theme === 'light' ? 'Tema Gelap' : 'Tema Terang';
+  $('btn-theme').textContent = theme === 'light' ? '☾' : '☀';
 }
 function toggleTheme() { applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'); }
 $('btn-theme').addEventListener('click', toggleTheme);
