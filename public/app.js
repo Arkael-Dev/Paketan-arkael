@@ -1501,3 +1501,28 @@ document.querySelectorAll('[data-open-smartfren]').forEach((el) => {
 try {
   if (localStorage.getItem('arkael-operator') === 'xl') setOperator('xl');
 } catch {}
+
+
+document.querySelectorAll('[data-bottom]').forEach((el) => {
+  el.addEventListener('click', () => {
+    document.querySelectorAll('[data-bottom]').forEach((b) => b.classList.remove('active'));
+    el.classList.add('active');
+    const target = el.dataset.bottom;
+    if (target === 'xl') {
+      setOperator('xl');
+      setTimeout(() => xlWindow.scrollIntoView({ behavior: 'smooth' }), 50);
+    } else if (target === 'smartfren') {
+      setOperator('smartfren');
+      const katalog = $('katalog');
+      if (katalog) katalog.scrollIntoView({ behavior: 'smooth' });
+    } else if (target === 'bantuan') {
+      const cara = $('cara-beli');
+      if (cara) {
+        cara.classList.remove('hidden');
+        cara.scrollIntoView({ behavior: 'smooth' });
+      }
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  });
+});
