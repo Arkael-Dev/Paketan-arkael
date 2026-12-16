@@ -75,6 +75,14 @@
    </div>
   </section>
 
+  <section class="catalog" aria-label="Jendela operator">
+    <div class="chips" role="tablist" aria-label="Pilih jendela operator">
+      <button id="op-smartfren" class="chip active" type="button">Smartfren</button>
+      <button id="op-xl" class="chip" type="button">XL</button>
+    </div>
+    <p id="op-info" class="muted">Jendela Smartfren: login, katalog, poin, dan riwayat Smartfren.</p>
+  </section>
+
   <!-- Pilihan operator di beranda -->
   <section class="catalog" aria-label="Pilih operator">
     <div class="catalog-head">
@@ -83,7 +91,7 @@
       <p class="muted">Pilih operator nomor kamu. Login OTP, harga asli dari operator, paket aktif ke nomor yang login.</p>
     </div>
     <div class="grid">
-      <a class="card" href="#katalog" style="text-decoration:none">
+      <a class="card" href="#katalog" data-open-smartfren style="text-decoration:none">
         <h3>Paket Smartfren</h3>
         <p class="muted">Unlimited, kuota nonstop, Hot SKU, poin, dan katalog lengkap. Bayar pulsa atau QRIS.</p>
         <span class="btn btn-primary btn-pill">Lihat Paket Smartfren</span>
@@ -96,7 +104,7 @@
     </div>
   </section>
 
-  <section class="catalog" aria-label="Paket XL paling laris">
+  <section id="xl-laris" class="catalog hidden" aria-label="Paket XL paling laris">
     <div class="catalog-head">
       <p class="jla-eyebrow">XL PALING LARIS</p>
       <h2>Paket XL Paling Laris</h2>

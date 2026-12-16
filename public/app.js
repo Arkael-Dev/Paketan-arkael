@@ -1455,9 +1455,49 @@ $('btn-xl-prev').addEventListener('click', () => { xlState.page -= 1; renderXlIt
 $('btn-xl-next').addEventListener('click', () => { xlState.page += 1; renderXlItems(); });
 
 
+/* Jendela operator: Smartfren dan XL terpisah, tidak campur. */
+const xlWindow = document.createElement('section');
+xlWindow.id = 'xl-window';
+xlWindow.className = 'catalog hidden';
+const xlPanel = $('panel-xl');
+if (xlPanel) {
+  xlPanel.classList.remove('hidden');
+  xlWindow.appendChild(xlPanel);
+  const katalog = $('katalog');
+  if (katalog && katalog.parentNode) katalog.parentNode.insertBefore(xlWindow, katalog.nextSibling);
+}
+
+function setOperator(op) {
+  const isXl = op === 'xl';
+  try { localStorage.setItem('arkael-operator', op); } catch {}
+  $('op-smartfren').classList.toggle('active', !isXl);
+  $('op-xl').classList.toggle('active', isXl);
+  $('op-info').textContent = isXl
+    ? 'Jendela XL: login, paket, poin, dan riwayat XL. Smartfren disembunyikan.'
+    : 'Jendela Smartfren: login, katalog, poin, dan riwayat Smartfren.';
+  ['view-login', 'view-app', 'katalog', 'cara-beli'].forEach((id) => {
+    const el = $(id);
+    if (el) el.style.display = isXl ? 'none' : '';
+  });
+  const laris = $('xl-laris');
+  if (laris) laris.classList.toggle('hidden', !isXl);
+  xlWindow.classList.toggle('hidden', !isXl);
+  if (isXl) loadXlMe().catch(() => {});
+}
+
+$('op-smartfren').addEventListener('click', () => setOperator('smartfren'));
+$('op-xl').addEventListener('click', () => setOperator('xl'));
+
 document.querySelectorAll('[data-open-xl]').forEach((el) => {
   el.addEventListener('click', () => {
-    const tab = document.querySelector('.tab[data-tab="xl"]');
-    if (tab) tab.click();
+    setOperator('xl');
+    setTimeout(() => xlWindow.scrollIntoView({ behavior: 'smooth' }), 50);
   });
 });
+document.querySelectorAll('[data-open-smartfren]').forEach((el) => {
+  el.addEventListener('click', () => setOperator('smartfren'));
+});
+
+try {
+  if (localStorage.getItem('arkael-operator') === 'xl') setOperator('xl');
+} catch {}
