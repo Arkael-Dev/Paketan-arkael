@@ -144,6 +144,7 @@ $('form-verify').addEventListener('submit', async (event) => {
 $('btn-logout').addEventListener('click', async () => {
   stopQrisPolling();
   stopAdminFeePolling();
+  stopDigitalPolling();
   try {
     await api('/api/auth/logout', { method: 'POST', body: {} });
   } catch {
@@ -486,6 +487,7 @@ function openModal(html) {
 function closeModal() {
   stopQrisPolling();
   stopAdminFeePolling();
+  stopDigitalPolling();
   $('modal').classList.add('hidden');
   $('modal').classList.remove('modal-open');
   $('modal-body').innerHTML = '';
@@ -629,7 +631,7 @@ function renderDetail(pkg, balance) {
           : '<button id="btn-digital" class="btn btn-primary btn-block" type="button">Bayar Digital (Admin) ' +
             formatRp(pkg.digitalTotal || pkg.price + 1500) + '</button>' +
             '<p class="pay-note">Harga paket ' + formatRp(pkg.price) + ' + biaya digital ' +
-            formatRp(pkg.digitalMarkup || 1500) + '. Bayar ke QRIS admin pakai DANA, GoPay, OVO, ShopeePay, atau bank, kirim bukti, admin setujui, lalu paket dibelikan ke nomor kamu. Bayar pulsa tetap harga asli.</p>' +
+            formatRp(pkg.digitalMarkup || 1500) + ' + kode unik 1-99. Pilih GoPay atau ShopeePay, bayar tepat nominal unik QRIS dinamisnya (berlaku 15 menit), kirim bukti, admin setujui, lalu paket dibelikan ke nomor kamu. Bayar pulsa tetap harga asli.</p>' +
             '<div id="digital-area"></div>') +
       '</div>';
   }
@@ -866,78 +868,207 @@ async function initAdminFee(pkg) {
 }
 
 
-/* ---------------- bayar digital markup admin ---------------- */
+/* ---------------- bayar digital markup admin ----------------
+   QRIS dinamis GoPay/ShopeePay nominal unik (total + 1..99),
+   berlaku 15 menit. Bukti tetap disetujui admin di bot; web hanya
+   memantau status order (polling) dan menampilkan tombol lanjut
+   beli paket begitu status berubah approved. Tidak ada jalur
+   approve dari web. */
 
 const DIGITAL_STATUS_TEXT = {
   pending_proof: 'Menunggu bukti pembayaran. Kirim screenshot bukti + kode order ke bot Telegram.',
   proof_received: 'Bukti diterima. Menunggu persetujuan admin.',
-  approved: 'Disetujui admin. Paket akan dibelikan admin ke nomor kamu.',
+  approved: 'Disetujui admin. Lanjut beli paket di bawah ini.',
   rejected: 'Ditolak admin. Periksa bukti pembayaranmu, lalu buat order baru.',
-  expired: 'Kode order kedaluwarsa. Buat order baru untuk melanjutkan.',
+  expired: 'Waktu bayar 15 menit habis. Buat order baru untuk melanjutkan.',
   used: 'Order digital sudah dipakai untuk pembelian paket ini.',
 };
 
+const DIGITAL_MERCHANTS = [
+  { id: 'gopay', label: 'GoPay' },
+  { id: 'shopee', label: 'ShopeePay' },
+];
+
 let digitalTimer = null;
+let digitalCountdownTimer = null;
 function stopDigitalPolling() {
   if (digitalTimer) { clearInterval(digitalTimer); digitalTimer = null; }
+  if (digitalCountdownTimer) { clearInterval(digitalCountdownTimer); digitalCountdownTimer = null; }
 }
 
-function renderDigitalOrder(order, onApproved) {
+/** Nominal persis dengan dua digit terakhir ditebalkan. */
+function exactAmountHtml(amount) {
+  const text = Number(amount || 0).toLocaleString('id-ID');
+  const digits = text.replace(/\D/g, '');
+  if (digits.length < 3) return 'Rp' + esc(text);
+  let seen = 0;
+  let html = '';
+  for (const ch of text) {
+    if (/\d/.test(ch)) {
+      seen += 1;
+      html += seen > digits.length - 2 ? '<strong>' + ch + '</strong>' : ch;
+    } else {
+      html += ch;
+    }
+  }
+  return 'Rp' + html;
+}
+
+function renderDigitalChoice(onPick, errorMessage) {
   const area = $('digital-area');
   if (!area) return;
-  const showQris = order.status === 'pending_proof' || order.status === 'proof_received';
+  stopDigitalPolling();
   area.innerHTML =
-    '<div class="admin-fee-box"><h3>Bayar Digital ' + formatRp(order.total) + '</h3>' +
+    '<div class="admin-fee-box"><h3>Pilih Cara Bayar Digital</h3>' +
+    '<p class="muted small">Bayar pakai QRIS dinamis GoPay atau ShopeePay. Nominalnya harga paket + biaya digital + kode unik 1-99, berlaku 15 menit. Bayar tepat sampai digit terakhir, jangan dibulatkan.</p>' +
+    (errorMessage ? '<div class="admin-fee-error" role="alert">' + esc(errorMessage) + '</div>' : '') +
+    '<div style="display:grid;gap:8px">' +
+    DIGITAL_MERCHANTS.map((merchant) =>
+      '<button class="btn btn-primary btn-block" type="button" data-digital-merchant="' + merchant.id + '">Bayar pakai ' + merchant.label + '</button>').join('') +
+    '</div></div>';
+  area.querySelectorAll('[data-digital-merchant]').forEach((btn) => {
+    btn.addEventListener('click', () => onPick(btn.dataset.digitalMerchant));
+  });
+}
+
+function startDigitalCountdown(order) {
+  if (digitalCountdownTimer) { clearInterval(digitalCountdownTimer); digitalCountdownTimer = null; }
+  const el = $('digital-countdown');
+  if (!el || !order.expiresAt) return;
+  const deadline = Date.parse(order.expiresAt);
+  const offset = order.serverNow ? Date.parse(order.serverNow) - Date.now() : 0;
+  const tick = () => {
+    const target = $('digital-countdown');
+    if (!target) {
+      if (digitalCountdownTimer) { clearInterval(digitalCountdownTimer); digitalCountdownTimer = null; }
+      return;
+    }
+    const remaining = deadline - (Date.now() + offset);
+    if (remaining <= 0) {
+      target.textContent = 'Waktu bayar habis. Memeriksa status order...';
+      if (digitalCountdownTimer) { clearInterval(digitalCountdownTimer); digitalCountdownTimer = null; }
+      return;
+    }
+    const seconds = Math.ceil(remaining / 1000);
+    const mm = String(Math.floor(seconds / 60)).padStart(2, '0');
+    const ss = String(seconds % 60).padStart(2, '0');
+    target.textContent = 'Berlaku 15 menit, sisa waktu ' + mm + ':' + ss + '.';
+  };
+  tick();
+  digitalCountdownTimer = setInterval(tick, 1000);
+}
+
+function renderDigitalOrder(order, handlers) {
+  const area = $('digital-area');
+  if (!area) return;
+  const onApproved = typeof handlers === 'function' ? handlers : handlers && handlers.onApproved;
+  const onMerchant = handlers && handlers.onMerchant;
+  const onRetry = handlers && handlers.onRetry;
+  const payAmount = Number(order.payAmount) > 0 ? Number(order.payAmount) : null;
+  const showQris = order.status === 'pending_proof' && payAmount && order.qrImage;
+  const merchantLabel = order.merchantLabel
+    || (DIGITAL_MERCHANTS.find((m) => m.id === order.merchant) || {}).label
+    || '';
+  const otherMerchant = DIGITAL_MERCHANTS.find((m) => m.id !== order.merchant);
+  area.innerHTML =
+    '<div class="admin-fee-box"><h3>Bayar Digital ' + formatRp(payAmount || order.total) + '</h3>' +
     '<p class="muted small">Harga paket ' + formatRp(order.basePrice) + ' + biaya digital ' +
-    formatRp(order.markup) + ' = <b>' + formatRp(order.total) + '</b>.</p>' +
+    formatRp(order.markup) + ' = ' + formatRp(order.total) +
+    (payAmount ? ' + kode unik ' + formatRp(order.uniqueCode || payAmount - order.total) +
+      ' = <b>' + formatRp(payAmount) + '</b>.' : '.') + '</p>' +
     (showQris
-      ? '<div class="qr-wrap"><img alt="QRIS admin" src="' + esc(order.qrisImageUrl || '/qris-admin.png') + '"></div>' +
-        '<p class="muted small">Pindai QRIS admin di atas, bayar tepat ' + formatRp(order.total) +
-        ' pakai DANA, GoPay, OVO, ShopeePay, atau bank. Lalu kirim screenshot bukti + kode order sebagai caption ke bot Telegram ' +
+      ? '<div class="qr-wrap"><img alt="QRIS dinamis ' + esc(merchantLabel) + '" src="' + esc(order.qrImage) + '"></div>' +
+        '<p class="muted small">Pindai QRIS dinamis ' + esc(merchantLabel) + ' di atas. Bayar tepat ' +
+        exactAmountHtml(payAmount) + ' — nominal harus pas sampai digit terakhir, jangan dibulatkan dan jangan diubah.</p>' +
+        '<p class="muted small" id="digital-countdown">Berlaku 15 menit.</p>' +
+        '<p class="muted small">Setelah bayar, kirim screenshot bukti + kode order sebagai caption ke bot Telegram ' +
         '<a href="' + esc(order.botUrl || 'https://t.me/unlimitedpaket_bot') + '" target="_blank" rel="noopener">' +
-        esc(order.botUsername || '@unlimitedpaket_bot') + '</a>. Setelah admin menyetujui, paket dibelikan ke nomor kamu. Pulsa kamu tidak dipotong untuk bayar digital ini.</p>'
-      : '') +
+        esc(order.botUsername || '@unlimitedpaket_bot') + '</a>. Admin memeriksa bukti di bot; halaman ini otomatis berubah begitu disetujui. Pulsa kamu tidak dipotong untuk bayar digital ini.</p>' +
+        (onMerchant && otherMerchant
+          ? '<button id="btn-digital-switch" class="btn btn-ghost btn-block" type="button">Ganti bayar pakai ' + otherMerchant.label + '</button>' +
+            '<p class="pay-note">Mengganti merchant membuat QR dan nominal unik baru; QR lama jangan dibayar lagi.</p>'
+          : '')
+      : order.status === 'pending_proof'
+        ? '<div class="admin-fee-error" role="alert">QRIS dinamis belum bisa ditampilkan. Pembayaran belum diaktifkan admin atau order lama sudah tidak berlaku; buat order baru atau hubungi admin lewat bot.</div>' +
+          (onRetry ? '<button id="btn-digital-retry" class="btn btn-primary btn-block" type="button">Buat Order Baru</button>' : '')
+        : '') +
     '<div class="muted small">Kode order kamu</div><div class="admin-fee-code">' + esc(order.orderId) + '</div>' +
+    (payAmount && order.status !== 'pending_proof'
+      ? '<p class="muted small">Nominal yang dibayar: bayar tepat ' + exactAmountHtml(payAmount) +
+        (merchantLabel ? ' via ' + esc(merchantLabel) : '') + '.</p>'
+      : '') +
     '<div class="admin-fee-status is-' + esc(order.status) + '">' +
     esc(DIGITAL_STATUS_TEXT[order.status] || order.status) + '</div>' +
     (order.status === 'approved' && onApproved
-      ? '<button id="btn-digital-exec" class="btn btn-primary btn-block" type="button">Buat Pembayaran Paket untuk Admin</button>' +
-        '<p class="pay-note">Tombol ini membuat QRIS/e-wallet paket harga asli dari akun kamu. Yang membayarnya admin dari uang yang sudah kamu kirim, bukan kamu bayar dua kali. Kirim hasil pembayaran ini ke admin lewat bot.</p>'
+      ? '<button id="btn-digital-exec" class="btn btn-primary btn-block" type="button">Lanjut Beli Paket</button>' +
+        '<p class="pay-note">Tombol ini membuat pembayaran paket harga asli dari akun kamu. Yang membayarnya admin dari uang yang sudah kamu kirim, bukan kamu bayar dua kali. Kirim hasil pembayaran ini ke admin lewat bot.</p>'
+      : '') +
+    ((order.status === 'rejected' || order.status === 'expired') && onRetry
+      ? '<button id="btn-digital-retry" class="btn btn-primary btn-block" type="button">Buat Order Baru</button>'
       : '') +
     '</div>';
   const exec = $('btn-digital-exec');
   if (exec && onApproved) exec.addEventListener('click', onApproved);
-}
-
-async function startDigitalOrder(pkg) {
-  const btn = $('btn-digital');
-  setBusy(btn, true, 'Membuat order...');
-  try {
-    const order = await api('/api/digital/order', { method: 'POST', body: { code: pkg.code } });
-    const onApproved = () => { stopDigitalPolling(); buyQris(); };
-    renderDigitalOrder(order, onApproved);
-    pollDigitalOrder('/api/digital/order/' + encodeURIComponent(order.orderId), order.status, onApproved);
-  } catch (err) {
-    showAlert(err.message, 'error');
-  } finally {
-    setBusy(btn, false);
+  const switchBtn = $('btn-digital-switch');
+  if (switchBtn && onMerchant && otherMerchant) {
+    switchBtn.addEventListener('click', () => onMerchant(otherMerchant.id));
   }
+  const retryBtn = $('btn-digital-retry');
+  if (retryBtn && onRetry) retryBtn.addEventListener('click', onRetry);
+  if (showQris) startDigitalCountdown(order);
 }
 
-function pollDigitalOrder(url, lastStatus, onApproved) {
+function pollDigitalOrder(url, lastOrder, handlers) {
   stopDigitalPolling();
-  let status = lastStatus;
+  let signature = [lastOrder.status, lastOrder.payAmount || '', lastOrder.merchant || ''].join('|');
   digitalTimer = setInterval(async () => {
     if (!$('digital-area')) { stopDigitalPolling(); return; }
     try {
-      const order = await api(url);
-      if (order.status !== status) {
-        status = order.status;
-        renderDigitalOrder(order, onApproved);
-        if (status !== 'pending_proof' && status !== 'proof_received') stopDigitalPolling();
+      // Polling tanpa gambar QR; status approved dari bot tetap terbaca.
+      const order = await api(url + (url.includes('?') ? '&' : '?') + 'qr=0');
+      const next = [order.status, order.payAmount || '', order.merchant || ''].join('|');
+      if (next !== signature) {
+        signature = next;
+        if (order.status === 'pending_proof') {
+          // Nominal/merchant berubah (diterbitkan ulang): ambil QR barunya.
+          renderDigitalOrder(await api(url), handlers);
+        } else {
+          // approved/rejected/expired/used dari bot langsung tampil,
+          // termasuk tombol Lanjut Beli Paket saat approved.
+          renderDigitalOrder(order, handlers);
+        }
       }
-    } catch { /* jaringan sesaat */ }
+      if (order.status !== 'pending_proof' && order.status !== 'proof_received') {
+        stopDigitalPolling();
+      }
+    } catch { /* jaringan sesaat; lanjut polling */ }
   }, 4000);
+}
+
+async function createDigitalOrder(pkg, merchant) {
+  const handlers = {
+    onApproved: () => { stopDigitalPolling(); buyQris(); },
+    onMerchant: (next) => createDigitalOrder(pkg, next),
+    onRetry: () => renderDigitalChoice((next) => createDigitalOrder(pkg, next)),
+  };
+  try {
+    const order = await api('/api/digital/order', {
+      method: 'POST', body: { code: pkg.code, merchant },
+    });
+    renderDigitalOrder(order, handlers);
+    if (order.status === 'pending_proof' || order.status === 'proof_received') {
+      pollDigitalOrder('/api/digital/order/' + encodeURIComponent(order.orderId), order, handlers);
+    }
+  } catch (err) {
+    // Contoh: env merchant kosong -> server menjawab belum
+    // diaktifkan; pilihan merchant tetap ditampilkan, tidak ada
+    // QR statis pengganti yang diam-diam dipakai.
+    renderDigitalChoice((next) => createDigitalOrder(pkg, next), err.message);
+  }
+}
+
+function startDigitalOrder(pkg) {
+  renderDigitalChoice((merchant) => createDigitalOrder(pkg, merchant));
 }
 
 function confirmPulsa() {
@@ -1447,7 +1578,7 @@ async function openXlItem(item) {
       + '<div style="display:grid;gap:8px">'
       + '<button class="btn btn-primary btn-block" type="button" data-xl-buy="BALANCE">Beli Pulsa ' + esc(formatRp(d.price)) + '</button>'
       + '<button class="btn btn-primary btn-block" type="button" id="btn-xl-digital">Bayar Digital (Admin) ' + esc(formatRp(d.price + 1500)) + '</button>'
-      + '<p class="muted small">Bayar pulsa harga asli langsung ke XL. Bayar digital: harga paket + biaya digital Rp1.500, bayar ke QRIS admin pakai DANA, GoPay, OVO, ShopeePay, atau bank, kirim bukti, admin setujui, lalu paket dibelikan ke nomor kamu.</p>'
+      + '<p class="muted small">Bayar pulsa harga asli langsung ke XL. Bayar digital: harga paket + biaya digital Rp1.500 + kode unik 1-99, pilih GoPay atau ShopeePay, bayar tepat nominal unik QRIS dinamisnya (berlaku 15 menit), kirim bukti, admin setujui, lalu paket dibelikan ke nomor kamu.</p>'
       + '<div id="digital-area"></div>'
       + '</div>'
       + (d.tnc ? '<details style="margin-top:12px"><summary>Syarat &amp; Ketentuan</summary><pre style="white-space:pre-wrap">' + esc(d.tnc) + '</pre></details>' : ''),
@@ -1463,20 +1594,14 @@ async function openXlItem(item) {
 }
 
 
-async function startXlDigitalOrder() {
+async function createXlDigitalOrder(merchant) {
   const d = xlState.detail;
   if (!d) return;
-  const btn = $('btn-xl-digital');
-  setBusy(btn, true, 'Membuat order...');
-  try {
-    const order = await api('/api/xl/digital/order', {
-      method: 'POST',
-      body: { optionCode: d.optionCode, bundle: d.bundle || null, title: d.title },
-    });
-    const onApproved = () => {
+  const handlers = {
+    onApproved: () => {
       stopDigitalPolling();
       const area = $('digital-area');
-      if (area) {
+      if (area && !area.querySelector('[data-xl-buy]')) {
         area.innerHTML += '<div style="display:grid;gap:8px;margin-top:8px">' +
           ['QRIS', 'DANA', 'SHOPEEPAY', 'GOPAY', 'OVO'].map((m) =>
             '<button class="btn btn-ghost btn-block" type="button" data-xl-buy="' + m + '">Buat Pembayaran ' + m + ' untuk Admin</button>').join('') +
@@ -1485,14 +1610,26 @@ async function startXlDigitalOrder() {
           el.addEventListener('click', () => buyXl(el.dataset.xlBuy));
         });
       }
-    };
-    renderDigitalOrder(order, onApproved);
-    pollDigitalOrder('/api/xl/digital/order/' + encodeURIComponent(order.orderId), order.status, onApproved);
+    },
+    onMerchant: (next) => createXlDigitalOrder(next),
+    onRetry: () => renderDigitalChoice((next) => createXlDigitalOrder(next)),
+  };
+  try {
+    const order = await api('/api/xl/digital/order', {
+      method: 'POST',
+      body: { optionCode: d.optionCode, bundle: d.bundle || null, title: d.title, merchant },
+    });
+    renderDigitalOrder(order, handlers);
+    if (order.status === 'pending_proof' || order.status === 'proof_received') {
+      pollDigitalOrder('/api/xl/digital/order/' + encodeURIComponent(order.orderId), order, handlers);
+    }
   } catch (err) {
-    showAlert(err.message, 'error');
-  } finally {
-    setBusy(btn, false);
+    renderDigitalChoice((next) => createXlDigitalOrder(next), err.message);
   }
+}
+
+function startXlDigitalOrder() {
+  renderDigitalChoice((merchant) => createXlDigitalOrder(merchant));
 }
 
 async function buyXl(method) {

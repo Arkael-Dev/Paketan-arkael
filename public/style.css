@@ -1657,3 +1657,7 @@ html[data-theme="dark"] .bottom-nav button{color:#c3d7f2}
 html[data-theme="dark"] .ai-panel{background:#0c2342;color:#fff;border-color:#1d3d66}
 html[data-theme="dark"] .ai-bot{background:#12325e}
 @media(min-width:761px){.ai-fab{bottom:24px}.ai-panel{bottom:78px}}
+
+/* QRIS dinamis bayar digital: nominal persis + countdown */
+#digital-countdown { font-weight: 700; }
+.admin-fee-box .admin-fee-error { margin: 8px 0; padding: 10px 12px; border-radius: 10px; }

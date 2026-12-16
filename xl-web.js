@@ -8,13 +8,15 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { xlApi, createXlSessionsStore } = require('./xl');
+const { xlApi: defaultXlApi, createXlSessionsStore } = require('./xl');
+const { createQrisDyn, issueDigitalOrder, digitalOrderView } = require('./qrisdyn');
 
 const XL_COOKIE = 'arkael_xl_session';
 const XL_COOKIE_MAX_AGE = 7 * 24 * 60 * 60;
 
 function createXlWeb(options = {}) {
   const secret = options.secret || process.env.SESSION_SECRET || '';
+  const xlApi = options.xlApi || defaultXlApi;
   const sessions = createXlSessionsStore({
     secret,
     file: options.sessionsFile || path.join(__dirname, 'data', 'xl-sessions.enc'),
@@ -22,6 +24,9 @@ function createXlWeb(options = {}) {
   const orders = options.orders || null;
   const digitalMarkup = Number(options.digitalMarkup) > 0 ? Number(options.digitalMarkup) : 1500;
   const botUsername = options.botUsername || '@unlimitedpaket_bot';
+  // QRIS dinamis yang sama dengan Smartfren (env QRIS_GOPAY/
+  // QRIS_SHOPEE/QRIS_STATIC); server.js meneruskan instance bersama.
+  const qrisDyn = options.qrisDyn || createQrisDyn({ env: options.qrisEnv || process.env });
   const botUrl = options.botUrl || 'https://t.me/unlimitedpaket_bot';
   const pendingOtp = new Map(); // xlId -> {phone, msisdn, subscriberId, at}
   const buyLocks = new Set();
@@ -269,12 +274,10 @@ function createXlWeb(options = {}) {
     return Number(pkg.package_option.price || 0);
   }
 
-  function digitalView(order) {
-    return { ok: true, orderId: order.id, operator: 'xl', packageName: order.packageName || '',
-      basePrice: order.basePrice || 0, markup: order.markup || digitalMarkup,
-      total: order.total || order.fee || 0, fee: order.fee, status: order.status,
-      qrisImageUrl: '/qris-admin.png', botUsername, botUrl,
-      createdAt: order.createdAt, expiresAt: order.expiresAt };
+  function digitalView(order, includeQr = true) {
+    return digitalOrderView(order, {
+      qris: qrisDyn, digitalMarkup, botUsername, botUrl, includeQr,
+    });
   }
 
   async function handle(req, res, pathname, url, helpers) {
@@ -366,12 +369,13 @@ function createXlWeb(options = {}) {
         const body = await readJsonBody(req);
         const basePrice = await digitalBasePrice(auth, body);
         if (!basePrice) return sendError(res, 400, 'Harga paket belum diketahui.');
-        const total = basePrice + digitalMarkup;
-        const key = digitalKey(body);
-        const existing = orders.findActive(session.phone, key);
-        const order = existing || orders.create({ mdn: session.phone, sku: key, fee: total,
-          kind: 'digital', operator: 'xl', packageName: String(body.title || 'Paket XL'),
-          basePrice, markup: digitalMarkup, total });
+        // Nominal unik + merchant pilihan + berlaku 15 menit dari
+        // server; persetujuan bukti tetap admin di bot.
+        const order = issueDigitalOrder({
+          orders, qris: qrisDyn, mdn: session.phone, key: digitalKey(body),
+          operator: 'xl', packageName: String(body.title || 'Paket XL'),
+          basePrice, markup: digitalMarkup, merchant: body.merchant,
+        });
         return sendJson(res, 200, digitalView(order));
       }
       if (pathname.startsWith('/api/xl/digital/order/') && req.method === 'GET') {
@@ -381,7 +385,7 @@ function createXlWeb(options = {}) {
         if (!order || order.kind !== 'digital' || norm(order.mdn) !== norm(session.phone)) {
           return sendError(res, 404, 'Order tidak ditemukan.');
         }
-        return sendJson(res, 200, digitalView(order));
+        return sendJson(res, 200, digitalView(order, url.searchParams.get('qr') !== '0'));
       }
       if (pathname === '/api/xl/buy' && req.method === 'POST') {
         if (buyLocks.has(id)) return sendError(res, 429, 'Pembelian sebelumnya masih diproses.');
@@ -403,7 +407,7 @@ function createXlWeb(options = {}) {
           digitalOrder = orders.findApprovedUnused(session.phone, digitalKey(body));
           if (!digitalOrder) {
             return sendError(res, 403,
-              'Bayar digital lewat admin dulu: tekan Bayar Digital (Admin), bayar ke QRIS admin, ' +
+              'Bayar digital lewat admin dulu: tekan Bayar Digital (Admin), bayar QRIS dinamis nominal uniknya, ' +
               'kirim bukti ke bot, tunggu persetujuan admin. Setelah disetujui pembayaran paket dibuatkan untuk admin.');
           }
         }

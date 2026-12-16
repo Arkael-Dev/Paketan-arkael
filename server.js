@@ -31,6 +31,7 @@ const { createOrdersStore } = require('./orders');
 const { createSkuStore, applyOverrides, cleanSku } = require('./sku-store');
 const { createStats, statsPage, wibDay } = require('./stats');
 const { createXlWeb } = require('./xl-web');
+const { createQrisDyn, issueDigitalOrder, digitalOrderView } = require('./qrisdyn');
 
 /** SKU khusus admin: terlihat semua, beli terkunci biaya admin. */
 const ADMIN_ONLY_SKUS = ['UNL40K28D5G_CLM', 'UNL45K28D5G_CLM', 'UNL50K28D5G_CLM', 'UNL55K28D5G_CLM', 'UNL60K28D5G_CLM', 'UNL65K28D5G_CLM', 'UNL70K28D5G_CLM', 'UNL75K28D5G_CLM', 'UNL80K28D5G_CLM', 'UNL85K28D5G_CLM', 'UNL90K28D5G_CLM'];
@@ -275,7 +276,11 @@ function createServer(options = {}) {
     console.warn('SESSION_SECRET belum diisi; memakai kunci sementara (sesi hilang saat restart).');
   }
 
-  const xlWeb = createXlWeb({ secret: sessionSecret, orders, digitalMarkup, botUsername: BOT_USERNAME, botUrl: BOT_URL });
+  // QRIS dinamis bayar digital: merchant GoPay/ShopeePay dari env
+  // QRIS_GOPAY/QRIS_SHOPEE (QRIS_STATIC lama dikenali). Env kosong =
+  // bayar digital belum diaktifkan, tanpa fallback QR statis.
+  const qrisDyn = options.qrisDyn || createQrisDyn({ env: options.qrisEnv || process.env });
+  const xlWeb = createXlWeb({ secret: sessionSecret, orders, digitalMarkup, qrisDyn, botUsername: BOT_USERNAME, botUrl: BOT_URL });
   const otpHits = new Map(); // "mdn|ip" -> [timestamp]
   const aiHits = new Map(); // ip -> [timestamp] rate limit Tanya AI
   const buyLocks = new Set(); // mdn yang sedang proses beli
@@ -786,7 +791,7 @@ function createServer(options = {}) {
       if (!digitalOrder) {
         return sendError(res, 403,
           'Bayar digital lewat admin dulu: buat order Bayar Digital di detail paket, ' +
-          'bayar ke QRIS admin, kirim bukti ke bot, tunggu persetujuan admin.');
+          'bayar QRIS dinamis nominal uniknya, kirim bukti ke bot, tunggu persetujuan admin.');
       }
     }
 
@@ -909,23 +914,10 @@ function createServer(options = {}) {
 
   /* -------- bayar digital markup admin (Smartfren non-adminOnly) -------- */
 
-  function digitalOrderView(order) {
-    return {
-      ok: true,
-      orderId: order.id,
-      operator: order.operator || 'smartfren',
-      packageName: order.packageName || '',
-      basePrice: order.basePrice || 0,
-      markup: order.markup || digitalMarkup,
-      total: order.total || order.fee || 0,
-      fee: order.fee,
-      status: order.status,
-      qrisImageUrl: '/qris-admin.png',
-      botUsername: BOT_USERNAME,
-      botUrl: BOT_URL,
-      createdAt: order.createdAt,
-      expiresAt: order.expiresAt,
-    };
+  function digitalView(order, includeQr = true) {
+    return digitalOrderView(order, {
+      qris: qrisDyn, digitalMarkup, botUsername: BOT_USERNAME, botUrl: BOT_URL, includeQr,
+    });
   }
 
   async function handleDigitalOrderCreate(req, res) {
@@ -942,19 +934,20 @@ function createServer(options = {}) {
     }
     const basePrice = Number(sku.price) || 0;
     if (!basePrice) return sendError(res, 400, 'Harga paket belum diketahui.');
-    const total = basePrice + digitalMarkup;
     const mdn = smartfren.normalizeMdn(auth.session.mdn);
-    const key = 'DIGITAL-SF-' + sku.code;
-    const existing = orders.findActive(mdn, key);
-    const order = existing || orders.create({
-      mdn, sku: key, fee: total, kind: 'digital', operator: 'smartfren',
-      packageName: sku.name || sku.code, basePrice, markup: digitalMarkup, total,
+    // Nominal unik + merchant + masa berlaku 15 menit diterbitkan
+    // server; body hanya boleh memilih merchant (gopay/shopee).
+    // Persetujuan tetap admin di bot, tidak ada approve dari web.
+    const order = issueDigitalOrder({
+      orders, qris: qrisDyn, mdn, key: 'DIGITAL-SF-' + sku.code,
+      operator: 'smartfren', packageName: sku.name || sku.code,
+      basePrice, markup: digitalMarkup, merchant: body.merchant,
     });
-    if (!existing) console.log(`[digital] order=${order.id} code=${sku.code} total=${total} dibuat`);
-    sendJson(res, 200, digitalOrderView(order), authHeaders(auth));
+    console.log(`[digital] order=${order.id} code=${sku.code} merchant=${order.merchant || '-'} payAmount=${order.payAmount || order.total || 0} status=${order.status}`);
+    sendJson(res, 200, digitalView(order), authHeaders(auth));
   }
 
-  async function handleDigitalOrderGet(req, res, id) {
+  async function handleDigitalOrderGet(req, res, id, url) {
     const auth = await requireAuth(req);
     if (!auth) return sendError(res, 401, 'Masuk dulu dengan OTP.');
     const order = orders.get(id);
@@ -962,9 +955,11 @@ function createServer(options = {}) {
     if (!order || order.kind !== 'digital' || smartfren.normalizeMdn(order.mdn) !== mdn) {
       return sendError(res, 404, 'Order tidak ditemukan.');
     }
-    sendJson(res, 200, digitalOrderView(order), authHeaders(auth));
+    // Polling status tidak perlu mengunduh ulang gambar QR (?qr=0);
+    // status approved dari bot tetap terbaca apa adanya.
+    const includeQr = !(url && url.searchParams.get('qr') === '0');
+    sendJson(res, 200, digitalView(order, includeQr), authHeaders(auth));
   }
-
 
   /* -------- Tanya AI Arkael -------- */
   async function handleAiChat(req, res) {
@@ -986,11 +981,11 @@ function createServer(options = {}) {
       if (auth && auth.isAdmin) {
         const pending = orders.all().filter((o) => o.kind === 'digital' && ['pending_proof','proof_received'].includes(o.status));
         adminContext = '\n\nKonteks admin (pantau order digital menunggu persetujuan, total ' + pending.length + '): ' +
-          (pending.slice(0, 20).map((o) => o.id + ' ' + (o.operator || '') + ' ' + (o.packageName || o.sku || '') + ' total Rp' + (o.total || o.fee || 0) + ' status ' + o.status + ' nomor ***' + String(o.mdn || '').slice(-4)).join('; ') || 'tidak ada') +
+          (pending.slice(0, 20).map((o) => o.id + ' ' + (o.operator || '') + ' ' + (o.packageName || o.sku || '') + ' bayar tepat Rp' + (o.payAmount || o.total || o.fee || 0) + ' via ' + (o.merchant || '-') + ' status ' + o.status + ' nomor ***' + String(o.mdn || '').slice(-4)).join('; ') || 'tidak ada') +
           '. AI hanya merangkum, TIDAK boleh menyetujui/menolak pembayaran; persetujuan hanya admin di bot.';
       }
     } catch {}
-    const system = 'Kamu asisten Arkael Paket. Bantu pembeli cara beli paket Smartfren dan XL, login OTP, bayar pulsa harga asli langsung operator, bayar digital QRIS/e-wallet lewat admin (harga asli + markup Rp' + digitalMarkup + ', kirim bukti + kode order ke bot ' + BOT_USERNAME + ', tunggu persetujuan admin), paket Unlimited khusus admin biaya adminnya beda. Jawab Bahasa Indonesia singkat jelas. Kamu TIDAK boleh menyetujui pembayaran, menjanjikan paket aktif, atau meminta OTP/password/bukti berisi data sensitif.' + adminContext;
+    const system = 'Kamu asisten Arkael Paket. Bantu pembeli cara beli paket Smartfren dan XL, login OTP, bayar pulsa harga asli langsung operator, bayar digital QRIS dinamis lewat admin (harga asli + markup Rp' + digitalMarkup + ' + kode unik 1-99, pilih GoPay/ShopeePay, berlaku 15 menit, kirim bukti + kode order ke bot ' + BOT_USERNAME + ', tunggu persetujuan admin), paket Unlimited khusus admin biaya adminnya beda. Jawab Bahasa Indonesia singkat jelas. Kamu TIDAK boleh menyetujui pembayaran, menjanjikan paket aktif, atau meminta OTP/password/bukti berisi data sensitif.' + adminContext;
     const doFetch = options.aiFetch || fetch;
     let upstream;
     try {
@@ -1265,7 +1260,7 @@ function createServer(options = {}) {
       }
       if (pathname.startsWith('/api/digital/order/') && req.method === 'GET') {
         const id = decodeURIComponent(pathname.slice('/api/digital/order/'.length));
-        return await handleDigitalOrderGet(req, res, id);
+        return await handleDigitalOrderGet(req, res, id, url);
       }
       if (pathname === '/api/ai/chat' && req.method === 'POST') return await handleAiChat(req, res);
       if (pathname === '/qris-admin.png' && (req.method === 'GET' || req.method === 'HEAD')) {

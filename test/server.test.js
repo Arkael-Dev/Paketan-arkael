@@ -10,6 +10,22 @@ const path = require('node:path');
 const realSmartfren = require('../smartfren');
 const { createServer, encryptSession, decryptSession, ADMIN_ONLY_SKUS } = require('../server');
 const { createOrdersStore } = require('../orders');
+const { crc16 } = require('../qrisdyn');
+
+/* Payload QRIS statis sintetis khusus tes (bukan merchant asli). */
+function tlvTes(tag, value) {
+  return tag + String(value.length).padStart(2, '0') + value;
+}
+function qrisStatisTes(merchantAccount) {
+  const body = tlvTes('00', '01') + tlvTes('01', '11') + tlvTes('26', merchantAccount)
+    + tlvTes('52', '5411') + tlvTes('53', '360')
+    + tlvTes('58', 'ID') + tlvTes('59', 'TOKO TES') + tlvTes('60', 'JAKARTA');
+  return body + '6304' + crc16(body + '6304');
+}
+const QRIS_ENV_TES = {
+  QRIS_GOPAY: qrisStatisTes('GO-JEK TES'),
+  QRIS_SHOPEE: qrisStatisTes('SHOPEE TES'),
+};
 
 const ADMIN_MDN = '088800000001';
 const USER_MDN = '088800000002';
@@ -112,6 +128,7 @@ async function startServer(t, options = {}) {
     ordersFile: path.join(dir, 'orders.json'),
     qrisAdminImage: path.join(dir, 'qris-admin.png'),
     skuStoreFile: path.join(dir, 'sku-overrides.json'),
+    qrisEnv: QRIS_ENV_TES,
     ...options,
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -562,7 +579,7 @@ test('qris-admin.png: 404 jelas bila belum dipasang, 200 bila file ada', async (
   assert.ok(bytes.length > 0);
 });
 
-test('bayar digital markup: order total harga+1500, QRIS paket terkunci sampai approved', async (t) => {
+test('bayar digital markup: QRIS dinamis nominal unik, terkunci sampai approved bot', async (t) => {
   const dir = tempDir(t);
   const ordersFile = path.join(dir, 'orders.json');
   const base = await startServer(t, { ordersFile });
@@ -574,33 +591,84 @@ test('bayar digital markup: order total harga+1500, QRIS paket terkunci sampai a
   });
   assert.equal(locked.status, 403);
 
-  const created = await api(base, '/api/digital/order', cookie, {
+  // Tanpa pilihan merchant padahal dua-duanya aktif: ditolak jelas.
+  const noMerchant = await api(base, '/api/digital/order', cookie, {
     method: 'POST', body: { code: 'NS8GB1D' },
+  });
+  assert.equal(noMerchant.status, 400);
+  assert.match(noMerchant.data.error, /Pilih dulu/);
+
+  const created = await api(base, '/api/digital/order', cookie, {
+    method: 'POST', body: { code: 'NS8GB1D', merchant: 'gopay' },
   });
   assert.equal(created.status, 200);
   assert.match(created.data.orderId, /^AP-/);
   assert.equal(created.data.markup, 1500);
   assert.equal(created.data.total, created.data.basePrice + 1500);
+  assert.equal(created.data.merchant, 'gopay');
+  assert.equal(created.data.merchantLabel, 'GoPay');
+  assert.ok(created.data.payAmount > created.data.total);
+  assert.ok(created.data.payAmount <= created.data.total + 99);
+  assert.equal(created.data.uniqueCode, created.data.payAmount - created.data.total);
   assert.equal(created.data.status, 'pending_proof');
-  assert.equal(created.data.qrisImageUrl, '/qris-admin.png');
+  assert.match(created.data.qrImage, /^data:image\/png;base64,/);
+  assert.equal(created.data.qrisImageUrl, undefined); // bukan QR statis admin
+  const berlakuMs = Date.parse(created.data.expiresAt) - Date.now();
+  assert.ok(berlakuMs > 14 * 60 * 1000 && berlakuMs <= 15 * 60 * 1000, 'berlaku 15 menit');
+
+  // Pengguna lain paket sama: nominal unik tidak bentrok.
+  const { cookie: otherCookie } = await login(base, USER2_MDN);
+  const other = await api(base, '/api/digital/order', otherCookie, {
+    method: 'POST', body: { code: 'NS8GB1D', merchant: 'shopee' },
+  });
+  assert.equal(other.status, 200);
+  assert.notEqual(other.data.payAmount, created.data.payAmount);
 
   // Paket khusus admin tidak ikut markup; alur biaya admin lama.
   const adminOnly = await api(base, '/api/digital/order', cookie, {
-    method: 'POST', body: { code: ADMIN_SKU },
+    method: 'POST', body: { code: ADMIN_SKU, merchant: 'gopay' },
   });
   assert.equal(adminOnly.status, 400);
 
-  // Admin menyetujui lewat store bersama (bot memakai file yang sama).
+  // Tidak ada jalur approve dari web: endpoint approve tidak ada dan
+  // status tidak berubah karenanya.
   const orders = createOrdersStore({ file: ordersFile });
+  const approveAttempt = await api(
+    base, '/api/digital/order/' + created.data.orderId + '/approve', cookie,
+    { method: 'POST', body: { status: 'approved' } },
+  );
+  assert.equal(approveAttempt.status, 404);
+  assert.equal(orders.get(created.data.orderId).status, 'pending_proof');
+  assert.equal(orders.get(created.data.orderId).payAmount, created.data.payAmount);
+  assert.equal(orders.get(created.data.orderId).merchant, 'gopay');
+
+  // Admin menyetujui lewat store bersama (bot memakai file yang sama);
+  // polling status web langsung membaca approved tanpa gambar QR.
   orders.update(created.data.orderId, { status: 'approved' });
-  const status = await api(base, '/api/digital/order/' + created.data.orderId, cookie);
+  const status = await api(base, '/api/digital/order/' + created.data.orderId + '?qr=0', cookie);
   assert.equal(status.data.status, 'approved');
+  assert.equal(status.data.qrImage, null);
+  assert.equal(status.data.payAmount, created.data.payAmount);
 
   const qris = await api(base, '/api/buy/qris', cookie, {
     method: 'POST', body: { code: 'NS8GB1D' },
   });
   assert.equal(qris.status, 200);
   assert.equal(orders.get(created.data.orderId).status, 'used');
+});
+
+test('bayar digital: env QRIS kosong = belum diaktifkan, tanpa fallback statis', async (t) => {
+  const dir = tempDir(t);
+  const ordersFile = path.join(dir, 'orders.json');
+  const base = await startServer(t, { ordersFile, qrisEnv: {} });
+  const { cookie } = await login(base, USER_MDN);
+  const created = await api(base, '/api/digital/order', cookie, {
+    method: 'POST', body: { code: 'NS8GB1D', merchant: 'gopay' },
+  });
+  assert.equal(created.status, 503);
+  assert.match(created.data.error, /belum diaktifkan/);
+  assert.ok(!JSON.stringify(created.data).includes('qris-admin'));
+  assert.equal(createOrdersStore({ file: ordersFile }).all().length, 0);
 });
 
 test('Tanya AI: belum aktif tanpa key, aktif dengan mock Arkael AI', async (t) => {
