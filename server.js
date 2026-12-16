@@ -30,6 +30,7 @@ const catalog = require('./catalog');
 const { createOrdersStore } = require('./orders');
 const { createSkuStore, applyOverrides, cleanSku } = require('./sku-store');
 const { createStats, statsPage, wibDay } = require('./stats');
+const { createXlWeb } = require('./xl-web');
 
 /** SKU khusus admin: terlihat semua, beli terkunci biaya admin. */
 const ADMIN_ONLY_SKUS = ['UNL40K28D5G_CLM', 'UNL45K28D5G_CLM', 'UNL50K28D5G_CLM', 'UNL55K28D5G_CLM', 'UNL60K28D5G_CLM', 'UNL65K28D5G_CLM', 'UNL70K28D5G_CLM', 'UNL75K28D5G_CLM', 'UNL80K28D5G_CLM', 'UNL85K28D5G_CLM', 'UNL90K28D5G_CLM'];
@@ -263,6 +264,7 @@ function createServer(options = {}) {
     console.warn('SESSION_SECRET belum diisi; memakai kunci sementara (sesi hilang saat restart).');
   }
 
+  const xlWeb = createXlWeb({ secret: sessionSecret });
   const otpHits = new Map(); // "mdn|ip" -> [timestamp]
   const buyLocks = new Set(); // mdn yang sedang proses beli
 
@@ -1079,6 +1081,11 @@ function createServer(options = {}) {
           },
           catatan: 'Clipper + AI: statistiknya di https://arkaelcliper.us.ci/stats (login developer).',
         }, authHeaders(auth));
+      }
+      if (pathname.startsWith('/api/xl/')) {
+        return await xlWeb.handle(req, res, pathname, url, {
+          sendJson, sendError, readJsonBody, parseCookies, isHttps,
+        });
       }
       if (pathname === '/api/health' && req.method === 'GET') {
         return sendJson(res, 200, { ok: true, service: 'arkael-paket' });

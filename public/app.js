@@ -443,7 +443,7 @@ document.querySelectorAll('.tab').forEach((tab) => {
     tab.classList.add('active');
     moveTabIndicator();
     tab.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-    ['unlimited', 'hot', 'categories', 'allsku', 'search', 'poin', 'riwayat', 'akun', 'admin'].forEach((name) => {
+    ['unlimited', 'hot', 'categories', 'allsku', 'search', 'xl', 'poin', 'riwayat', 'akun', 'admin'].forEach((name) => {
       const panel = $('panel-' + name);
       const show = name === tab.dataset.tab;
       panel.classList.toggle('hidden', !show);
@@ -451,6 +451,7 @@ document.querySelectorAll('.tab').forEach((tab) => {
         if (name === 'allsku') loadAllSku().catch((e) => showAlert(e.message, 'error'));
         if (name === 'poin') loadPoin().catch((e) => showAlert(e.message, 'error'));
         if (name === 'riwayat') loadHistory().catch((e) => showAlert(e.message, 'error'));
+        if (name === 'xl') loadXlMe().catch(() => {});
         panel.classList.remove('panel-enter');
         void panel.offsetWidth;
         panel.classList.add('panel-enter');
@@ -1252,3 +1253,203 @@ function handleDeepLink() {
   handleDeepLink();
   openCaraBeliFromHash();
 })();
+
+/* ---------------- XL ---------------- */
+
+const xlState = { me: null, items: [], page: 0, detail: null };
+const XL_PAGE_SIZE = 15;
+
+async function loadXlMe() {
+  try {
+    const me = await api('/api/xl/me');
+    xlState.me = me;
+    $('xl-login').classList.add('hidden');
+    $('xl-app').classList.remove('hidden');
+    $('xl-phone').textContent = me.phone || '-';
+    $('xl-balance').textContent = formatRp(me.balance);
+    $('xl-expired').textContent = me.expiredAt ? new Date(me.expiredAt).toISOString().slice(0, 10) : '-';
+    $('xl-point').textContent = me.point === undefined ? '-' : String(me.point);
+  } catch {
+    xlState.me = null;
+    $('xl-login').classList.remove('hidden');
+    $('xl-app').classList.add('hidden');
+  }
+}
+
+function renderXlItems() {
+  const totalPages = Math.max(1, Math.ceil(xlState.items.length / XL_PAGE_SIZE));
+  xlState.page = Math.min(Math.max(0, xlState.page), totalPages - 1);
+  const items = xlState.items.slice(xlState.page * XL_PAGE_SIZE, (xlState.page + 1) * XL_PAGE_SIZE);
+  $('xl-list').innerHTML = items.map((item, i) => {
+    const idx = xlState.page * XL_PAGE_SIZE + i;
+    const price = item.priceLabel || (item.price ? formatRp(item.price) : '');
+    return '<button class="card xl-item" type="button" data-xl-idx="' + idx + '" style="text-align:left;cursor:pointer">'
+      + '<b>' + esc(item.title) + '</b>'
+      + (price ? '<div class="muted">' + esc(price) + '</div>' : '')
+      + '</button>';
+  }).join('') || '<p class="muted">Tidak ada paket.</p>';
+  $('xl-page').textContent = xlState.items.length ? 'Halaman ' + (xlState.page + 1) + '/' + totalPages : '';
+  $('btn-xl-prev').classList.toggle('hidden', totalPages <= 1);
+  $('btn-xl-next').classList.toggle('hidden', totalPages <= 1);
+  document.querySelectorAll('[data-xl-idx]').forEach((el) => {
+    el.addEventListener('click', () => openXlItem(xlState.items[Number(el.dataset.xlIdx)]));
+  });
+}
+
+async function loadXlMenu(kind) {
+  $('xl-info').textContent = 'Memuat...';
+  $('xl-list').innerHTML = '';
+  try {
+    const data = await api('/api/xl/menu?kind=' + encodeURIComponent(kind));
+    if (kind === 'quota') {
+      $('xl-info').textContent = 'Paket Saya';
+      $('xl-list').innerHTML = (data.quotas || []).map((q) => {
+        const benefits = (q.benefits || []).map((b) => esc(b.name || '')).filter(Boolean).join(', ');
+        return '<div class="card"><b>' + esc(q.name || 'Paket') + '</b><div class="muted">' + benefits + '</div></div>';
+      }).join('') || '<p class="muted">Tidak ada paket aktif.</p>';
+      $('xl-page').textContent = '';
+      return;
+    }
+    if (kind === 'history') {
+      $('xl-info').textContent = 'Riwayat Transaksi';
+      $('xl-list').innerHTML = (data.history || []).slice(0, 30).map((h) =>
+        '<div class="card"><b>' + esc(h.title || 'Transaksi') + '</b><div class="muted">'
+        + esc(formatRp(h.price || 0)) + ' - ' + esc(h.payment_method_label || '') + ' - ' + esc(h.payment_status || '')
+        + '</div></div>').join('') || '<p class="muted">Belum ada riwayat.</p>';
+      $('xl-page').textContent = '';
+      return;
+    }
+    if (kind === 'notif') {
+      $('xl-info').textContent = 'Notifikasi';
+      $('xl-list').innerHTML = (data.notifications || []).slice(0, 30).map((n) =>
+        '<div class="card"><b>' + esc(n.title || 'Notifikasi') + '</b><div class="muted">'
+        + esc(n.brief_message || '') + '</div></div>').join('') || '<p class="muted">Tidak ada notifikasi.</p>';
+      $('xl-page').textContent = '';
+      return;
+    }
+    xlState.items = data.items || [];
+    xlState.page = 0;
+    $('xl-info').textContent = xlState.items.length + ' paket. Ketuk paket untuk detail dan beli.';
+    renderXlItems();
+  } catch (err) {
+    $('xl-info').textContent = '';
+    showAlert(err.message, 'error');
+  }
+}
+
+async function openXlItem(item) {
+  if (!item) return;
+  try {
+    const data = await api('/api/xl/detail', {
+      method: 'POST',
+      body: { actionType: item.actionType, actionParam: item.actionParam },
+    });
+    if (data.type === 'list') {
+      xlState.items = data.items || [];
+      xlState.page = 0;
+      $('xl-info').textContent = data.title || 'Daftar paket';
+      renderXlItems();
+      return;
+    }
+    xlState.detail = data.detail;
+    const d = data.detail;
+    const benefits = (d.benefits || []).map((b) =>
+      '<li>' + esc(b.name) + (b.extra ? ' - ' + esc(b.extra) : '') + '</li>').join('');
+    openModal(
+      '<h3>' + esc(d.title) + '</h3>'
+      + '<p><b>Harga: ' + esc(formatRp(d.price)) + '</b></p>'
+      + (d.validity ? '<p class="muted">Masa aktif: ' + esc(d.validity) + '</p>' : '')
+      + (benefits ? '<ul>' + benefits + '</ul>' : '')
+      + '<p class="muted">Pilih cara bayar:</p>'
+      + '<div style="display:grid;gap:8px">'
+      + '<button class="btn btn-primary btn-block" type="button" data-xl-buy="BALANCE">Beli Pulsa</button>'
+      + '<button class="btn btn-primary btn-block" type="button" data-xl-buy="QRIS">Beli QRIS</button>'
+      + '<button class="btn btn-ghost btn-block" type="button" data-xl-buy="DANA">Beli DANA</button>'
+      + '<button class="btn btn-ghost btn-block" type="button" data-xl-buy="SHOPEEPAY">Beli ShopeePay</button>'
+      + '<button class="btn btn-ghost btn-block" type="button" data-xl-buy="GOPAY">Beli GoPay</button>'
+      + '<button class="btn btn-ghost btn-block" type="button" data-xl-buy="OVO">Beli OVO</button>'
+      + '</div>'
+      + (d.tnc ? '<details style="margin-top:12px"><summary>Syarat &amp; Ketentuan</summary><pre style="white-space:pre-wrap">' + esc(d.tnc) + '</pre></details>' : ''),
+    );
+    document.querySelectorAll('[data-xl-buy]').forEach((el) => {
+      el.addEventListener('click', () => buyXl(el.dataset.xlBuy));
+    });
+  } catch (err) {
+    showAlert(err.message, 'error');
+  }
+}
+
+async function buyXl(method) {
+  const d = xlState.detail;
+  if (!d) return;
+  let walletNumber = '';
+  if (method === 'DANA' || method === 'OVO') {
+    walletNumber = window.prompt('Nomor ' + method + ' kamu (08...):', '') || '';
+    if (!walletNumber) return;
+  }
+  if (!window.confirm('Beli ' + d.title + ' seharga ' + formatRp(d.price) + ' pakai ' + method + '?')) return;
+  try {
+    const data = await api('/api/xl/buy', {
+      method: 'POST',
+      body: {
+        optionCode: d.optionCode,
+        bundle: d.bundle || null,
+        title: d.title,
+        method,
+        walletNumber,
+      },
+    });
+    let html = '<h3>' + esc(data.title || d.title) + '</h3>'
+      + '<p><b>Total: ' + esc(formatRp(data.amount)) + '</b></p>'
+      + '<p>' + esc(data.message || '') + '</p>';
+    if (data.qrImage) html += '<img src="' + data.qrImage + '" alt="QRIS" style="max-width:280px;width:100%">';
+    if (data.deeplink) html += '<p><a class="btn btn-primary btn-block" href="' + esc(data.deeplink) + '">Bayar Sekarang</a></p>';
+    openModal(html);
+    loadXlMe().catch(() => {});
+  } catch (err) {
+    showAlert(err.message, 'error');
+  }
+}
+
+$('form-xl-otp').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = $('btn-xl-otp');
+  setBusy(btn, true, 'Mengirim OTP...');
+  try {
+    await api('/api/xl/otp', { method: 'POST', body: { phone: $('input-xl-phone').value } });
+    $('form-xl-verify').classList.remove('hidden');
+    showAlert('Kode OTP dikirim lewat SMS.', 'success');
+  } catch (err) {
+    showAlert(err.message, 'error');
+  } finally {
+    setBusy(btn, false);
+  }
+});
+
+$('form-xl-verify').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = $('btn-xl-verify');
+  setBusy(btn, true, 'Memproses...');
+  try {
+    await api('/api/xl/verify', { method: 'POST', body: { otp: $('input-xl-otp').value } });
+    showAlert('Login XL berhasil.', 'success');
+    await loadXlMe();
+    loadXlMenu('store');
+  } catch (err) {
+    showAlert(err.message, 'error');
+  } finally {
+    setBusy(btn, false);
+  }
+});
+
+$('btn-xl-logout').addEventListener('click', async () => {
+  await api('/api/xl/logout', { method: 'POST', body: {} }).catch(() => {});
+  xlState.me = null;
+  loadXlMe().catch(() => {});
+});
+
+document.querySelectorAll('[data-xl-kind]').forEach((el) => {
+  el.addEventListener('click', () => loadXlMenu(el.dataset.xlKind));
+});
+$('btn-xl-prev').addEventListener('click', () => { xlState.page -= 1; renderXlItems(); });
+$('btn-xl-next').addEventListener('click', () => { xlState.page += 1; renderXlItems(); });

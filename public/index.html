@@ -151,6 +151,7 @@
       <button id="tab-riwayat" class="tab hidden" data-tab="riwayat" type="button">Riwayat</button>
       <button id="tab-akun" class="tab hidden" data-tab="akun" type="button">Akun</button>
       <button class="tab" data-tab="search" type="button">Cari Paket</button>
+      <button class="tab" data-tab="xl" type="button">XL</button>
       <button id="tab-admin" class="tab hidden" data-tab="admin" type="button">Admin</button>
     </nav>
 
@@ -190,6 +191,46 @@
       <form id="form-allsku-search" class="search-row" autocomplete="off"><input id="input-allsku" type="search" placeholder="Cari nama atau kode SKU"><button class="btn btn-primary btn-pill" type="submit">Cari</button></form>
       <div id="grid-allsku" class="grid"></div>
       <div class="pager"><button id="btn-allsku-prev" class="btn btn-ghost btn-pill" type="button">Sebelumnya</button><span id="allsku-page" class="muted"></span><button id="btn-allsku-next" class="btn btn-ghost btn-pill" type="button">Berikutnya</button></div>
+    </section>
+    <section id="panel-xl" class="panel hidden">
+      <h3>Paket XL</h3>
+      <p class="muted">Login pakai nomor XL, OTP lewat SMS. Beli paket pakai pulsa, QRIS, atau e-wallet. Harga final mengikuti server XL.</p>
+      <div id="xl-login" class="card">
+        <form id="form-xl-otp" autocomplete="off">
+          <label for="input-xl-phone">Nomor XL</label>
+          <input id="input-xl-phone" type="tel" inputmode="tel" placeholder="0877xxxxxxx" required>
+          <button id="btn-xl-otp" class="btn btn-primary btn-block" type="submit">Kirim Kode OTP</button>
+        </form>
+        <form id="form-xl-verify" class="hidden" autocomplete="off">
+          <label for="input-xl-otp">Kode OTP</label>
+          <input id="input-xl-otp" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Kode 6 digit dari SMS" required>
+          <button id="btn-xl-verify" class="btn btn-primary btn-block" type="submit">Masuk XL</button>
+        </form>
+      </div>
+      <div id="xl-app" class="hidden">
+        <div class="card">
+          <div class="account-head"><div><div class="muted small">Nomor XL</div><div id="xl-phone" class="account-mdn">-</div></div>
+          <button id="btn-xl-logout" class="btn btn-ghost btn-pill" type="button">Keluar XL</button></div>
+          <div class="account-grid">
+            <div><div class="muted small">Pulsa</div><div id="xl-balance" class="account-value">-</div></div>
+            <div><div class="muted small">Masa aktif</div><div id="xl-expired" class="account-value">-</div></div>
+            <div><div class="muted small">Poin</div><div id="xl-point" class="account-value">-</div></div>
+          </div>
+        </div>
+        <div class="chips" id="xl-menu">
+          <button class="chip" data-xl-kind="store" type="button">Paket di Toko</button>
+          <button class="chip" data-xl-kind="segments" type="button">Promo</button>
+          <button class="chip" data-xl-kind="family" type="button">Daftar Family</button>
+          <button class="chip" data-xl-kind="redeemables" type="button">Tukar Bonus</button>
+          <button class="chip" data-xl-kind="hot" type="button">Paket HOT</button>
+          <button class="chip" data-xl-kind="quota" type="button">Paket Saya</button>
+          <button class="chip" data-xl-kind="history" type="button">Riwayat</button>
+          <button class="chip" data-xl-kind="notif" type="button">Notifikasi</button>
+        </div>
+        <p id="xl-info" class="muted"></p>
+        <div id="xl-list" class="grid"></div>
+        <div class="pager"><button id="btn-xl-prev" class="btn btn-ghost btn-pill hidden" type="button">Sebelumnya</button><span id="xl-page" class="muted"></span><button id="btn-xl-next" class="btn btn-ghost btn-pill hidden" type="button">Berikutnya</button></div>
+      </div>
     </section>
     <section id="panel-poin" class="panel hidden">
       <h3>Tukar Poin</h3>
