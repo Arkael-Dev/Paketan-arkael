@@ -1604,3 +1604,16 @@ body{font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 @media(min-width:761px){.jla-topbar .jla-right{display:inline}}
 .hero-cta .btn-primary{color:#fff}
 html[data-theme="light"] .jla-stats{background:#0a2540}
+
+/* Gaya referensi JLA: terang bersih, biru korporat, kartu putih */
+.hero-people{margin:0 0 14px;border-radius:20px;overflow:hidden;background:#fff;border:1px solid #dbe7f5;box-shadow:0 14px 34px rgba(10,37,64,.12)}
+.hero-people img{width:100%;height:auto;display:block;aspect-ratio:3/2;object-fit:cover}
+.hero-people figcaption{padding:14px 16px;display:grid;gap:4px}
+.hero-people figcaption b{color:#0a2540;font-size:1rem}
+.hero-people figcaption span{color:#526b87;font-size:.9rem;line-height:1.5}
+html[data-theme="dark"] .hero-people{background:#0c2342;border-color:#1d3d66}
+html[data-theme="dark"] .hero-people figcaption b{color:#fff}
+html[data-theme="dark"] .hero-people figcaption span{color:#c3d7f2}
+.card{border:1px solid #dbe7f5;box-shadow:0 10px 26px rgba(10,37,64,.07)}
+.catalog-head{text-align:center}
+.catalog-head .muted{max-width:640px;margin-left:auto;margin-right:auto}
