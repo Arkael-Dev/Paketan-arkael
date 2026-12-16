@@ -1594,3 +1594,13 @@ body{font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
   .grid .card .btn{width:100%;padding:0 8px;height:40px;font-size:.82rem}
 }
 @media(max-width:420px){.grid{grid-template-columns:1fr 1fr}}
+
+/* Perbaikan hasil cek live */
+.catalog{max-width:1120px;margin-left:auto;margin-right:auto}
+.grid .card{display:flex;flex-direction:column}
+.grid .card .btn{margin-top:auto;align-self:flex-start}
+.jla-num{color:#38bdf8!important}
+.jla-topbar .jla-right{display:none}
+@media(min-width:761px){.jla-topbar .jla-right{display:inline}}
+.hero-cta .btn-primary{color:#fff}
+html[data-theme="light"] .jla-stats{background:#0a2540}
