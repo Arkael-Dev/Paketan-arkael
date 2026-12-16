@@ -1473,7 +1473,6 @@ function handleDeepLink() {
 let xlOperator = 'xl';
 const xlStates = {
   xl: { me: null, items: [], page: 0, detail: null },
-  axis: { me: null, items: [], page: 0, detail: null },
 };
 const xlState = new Proxy({}, {
   get: (_, k) => xlStates[xlOperator][k],
@@ -1481,7 +1480,6 @@ const xlState = new Proxy({}, {
 });
 const xlApiBase = () => '/api/' + xlOperator;
 const xlEl = (name) => $(xlOperator + '-' + name);
-const xlLabel = () => (xlOperator === 'axis' ? 'Axis' : 'XL');
 const XL_PAGE_SIZE = 15;
 
 async function loadXlMe() {
@@ -1676,7 +1674,7 @@ async function buyXl(method) {
 }
 
 function bindXlPanel(op) {
-  const label = op === 'axis' ? 'Axis' : 'XL';
+  const label = 'XL';
   $('form-' + op + '-otp').addEventListener('submit', async (e) => {
     e.preventDefault();
     xlOperator = op;
@@ -1721,71 +1719,45 @@ function bindXlPanel(op) {
   $('btn-' + op + '-next').addEventListener('click', () => { xlOperator = op; xlState.page += 1; renderXlItems(); });
 }
 
-/* Jendela operator: Smartfren, XL, dan Axis terpisah, tidak campur.
- * Panel Axis kloning panel XL (mesin sama), id dan teks diganti. */
+/* Jendela operator: Smartfren dan XL terpisah, tidak campur. */
 const xlWindow = document.createElement('section');
 xlWindow.id = 'xl-window';
 xlWindow.className = 'catalog hidden';
-const axisWindow = document.createElement('section');
-axisWindow.id = 'axis-window';
-axisWindow.className = 'catalog hidden';
 const xlPanel = $('panel-xl');
 if (xlPanel) {
   xlPanel.classList.remove('hidden');
-  const axisPanel = xlPanel.cloneNode(true);
-  axisPanel.id = 'panel-axis';
-  axisPanel.querySelectorAll('[id]').forEach((el) => { el.id = el.id.replace(/xl/g, 'axis'); });
-  axisPanel.querySelectorAll('[data-xl-kind]').forEach((el) => {
-    el.dataset.axisKind = el.dataset.xlKind;
-    el.removeAttribute('data-xl-kind');
-  });
-  axisPanel.querySelectorAll('label[for]').forEach((el) => {
-    el.htmlFor = el.htmlFor.replace(/xl/g, 'axis');
-  });
-  const walk = document.createTreeWalker(axisPanel, NodeFilter.SHOW_TEXT);
-  const texts = [];
-  while (walk.nextNode()) texts.push(walk.currentNode);
-  texts.forEach((node) => { node.textContent = node.textContent.replace(/\bXL\b/g, 'Axis'); });
-  const axisPhone = axisPanel.querySelector('#input-axis-phone');
-  if (axisPhone) axisPhone.placeholder = '0831xxxxxxx';
   xlWindow.appendChild(xlPanel);
-  axisWindow.appendChild(axisPanel);
   const katalog = $('katalog');
   if (katalog && katalog.parentNode) {
-    katalog.parentNode.insertBefore(axisWindow, katalog.nextSibling);
     katalog.parentNode.insertBefore(xlWindow, katalog.nextSibling);
   }
 }
 bindXlPanel('xl');
-bindXlPanel('axis');
 
 function setOperator(op) {
-  const isXlLike = op === 'xl' || op === 'axis';
-  if (isXlLike) xlOperator = op;
+  /* Pilihan lama yang tidak dikenal (tersimpan di browser) kembali
+   * ke Smartfren, bukan jendela kosong. */
+  if (op !== 'xl') op = 'smartfren';
+  const isXl = op === 'xl';
+  if (isXl) xlOperator = op;
   try { localStorage.setItem('arkael-operator', op); } catch {}
   $('op-smartfren').classList.toggle('active', op === 'smartfren');
   $('op-xl').classList.toggle('active', op === 'xl');
-  const opAxis = $('op-axis');
-  if (opAxis) opAxis.classList.toggle('active', op === 'axis');
-  $('op-info').textContent = op === 'axis'
-    ? 'Jendela Axis: login OTP nomor Axis, paket, poin, dan riwayat Axis. Operator lain disembunyikan.'
-    : op === 'xl'
-      ? 'Jendela XL: login, paket, poin, dan riwayat XL. Smartfren disembunyikan.'
-      : 'Jendela Smartfren: login, katalog, poin, dan riwayat Smartfren.';
+  $('op-info').textContent = op === 'xl'
+    ? 'Jendela XL: login, paket, poin, dan riwayat XL. Smartfren disembunyikan.'
+    : 'Jendela Smartfren: login, katalog, poin, dan riwayat Smartfren.';
   ['view-login', 'view-app', 'katalog', 'cara-beli'].forEach((id) => {
     const el = $(id);
-    if (el) el.style.display = isXlLike ? 'none' : '';
+    if (el) el.style.display = isXl ? 'none' : '';
   });
   const laris = $('xl-laris');
   if (laris) laris.classList.toggle('hidden', op !== 'xl');
   xlWindow.classList.toggle('hidden', op !== 'xl');
-  axisWindow.classList.toggle('hidden', op !== 'axis');
-  if (isXlLike) loadXlMe().catch(() => {});
+  if (isXl) loadXlMe().catch(() => {});
 }
 
 $('op-smartfren').addEventListener('click', () => setOperator('smartfren'));
 $('op-xl').addEventListener('click', () => setOperator('xl'));
-if ($('op-axis')) $('op-axis').addEventListener('click', () => setOperator('axis'));
 
 document.querySelectorAll('[data-open-xl]').forEach((el) => {
   el.addEventListener('click', () => {
@@ -1799,7 +1771,8 @@ document.querySelectorAll('[data-open-smartfren]').forEach((el) => {
 
 try {
   const savedOp = localStorage.getItem('arkael-operator');
-  if (savedOp === 'xl' || savedOp === 'axis') setOperator(savedOp);
+  if (savedOp === 'xl') setOperator('xl');
+  else if (savedOp && savedOp !== 'smartfren') setOperator('smartfren');
 } catch {}
 
 
@@ -1808,10 +1781,9 @@ document.querySelectorAll('[data-bottom]').forEach((el) => {
     document.querySelectorAll('[data-bottom]').forEach((b) => b.classList.remove('active'));
     el.classList.add('active');
     const target = el.dataset.bottom;
-    if (target === 'xl' || target === 'axis') {
-      setOperator(target);
-      const win = target === 'axis' ? axisWindow : xlWindow;
-      setTimeout(() => win.scrollIntoView({ behavior: 'smooth' }), 50);
+    if (target === 'xl') {
+      setOperator('xl');
+      setTimeout(() => xlWindow.scrollIntoView({ behavior: 'smooth' }), 50);
     } else if (target === 'smartfren') {
       setOperator('smartfren');
       const katalog = $('katalog');

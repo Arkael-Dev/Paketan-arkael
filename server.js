@@ -281,7 +281,6 @@ function createServer(options = {}) {
   // bayar digital belum diaktifkan, tanpa fallback QR statis.
   const qrisDyn = options.qrisDyn || createQrisDyn({ env: options.qrisEnv || process.env });
   const xlWeb = createXlWeb({ secret: sessionSecret, orders, digitalMarkup, qrisDyn, botUsername: BOT_USERNAME, botUrl: BOT_URL });
-  const axisWeb = createXlWeb({ operator: 'axis', secret: sessionSecret, orders, digitalMarkup, qrisDyn, botUsername: BOT_USERNAME, botUrl: BOT_URL });
   const otpHits = new Map(); // "mdn|ip" -> [timestamp]
   const aiHits = new Map(); // ip -> [timestamp] rate limit Tanya AI
   const buyLocks = new Set(); // mdn yang sedang proses beli
@@ -1207,12 +1206,10 @@ function createServer(options = {}) {
           catatan: 'Clipper + AI: statistiknya di https://arkaelcliper.us.ci/stats (login developer).',
         }, authHeaders(auth));
       }
-      if (pathname.startsWith('/api/xl/') || pathname.startsWith('/api/axis/')) {
-        const isAxis = pathname.startsWith('/api/axis/');
-        return await (isAxis ? axisWeb : xlWeb).handle(
-          req, res, isAxis ? pathname.replace('/api/axis/', '/api/xl/') : pathname, url, {
-            sendJson, sendError, readJsonBody, parseCookies, isHttps,
-          });
+      if (pathname.startsWith('/api/xl/')) {
+        return await xlWeb.handle(req, res, pathname, url, {
+          sendJson, sendError, readJsonBody, parseCookies, isHttps,
+        });
       }
       if (pathname === '/api/health' && req.method === 'GET') {
         return sendJson(res, 200, { ok: true, service: 'arkael-paket' });
