@@ -1470,23 +1470,34 @@ function handleDeepLink() {
 
 /* ---------------- XL ---------------- */
 
-const xlState = { me: null, items: [], page: 0, detail: null };
+let xlOperator = 'xl';
+const xlStates = {
+  xl: { me: null, items: [], page: 0, detail: null },
+  axis: { me: null, items: [], page: 0, detail: null },
+};
+const xlState = new Proxy({}, {
+  get: (_, k) => xlStates[xlOperator][k],
+  set: (_, k, v) => { xlStates[xlOperator][k] = v; return true; },
+});
+const xlApiBase = () => '/api/' + xlOperator;
+const xlEl = (name) => $(xlOperator + '-' + name);
+const xlLabel = () => (xlOperator === 'axis' ? 'Axis' : 'XL');
 const XL_PAGE_SIZE = 15;
 
 async function loadXlMe() {
   try {
-    const me = await api('/api/xl/me');
+    const me = await api(xlApiBase() + '/me');
     xlState.me = me;
-    $('xl-login').classList.add('hidden');
-    $('xl-app').classList.remove('hidden');
-    $('xl-phone').textContent = me.phone || '-';
-    $('xl-balance').textContent = formatRp(me.balance);
-    $('xl-expired').textContent = me.expiredAt ? new Date(me.expiredAt).toISOString().slice(0, 10) : '-';
-    $('xl-point').textContent = me.point === undefined ? '-' : String(me.point);
+    xlEl('login').classList.add('hidden');
+    xlEl('app').classList.remove('hidden');
+    xlEl('phone').textContent = me.phone || '-';
+    xlEl('balance').textContent = formatRp(me.balance);
+    xlEl('expired').textContent = me.expiredAt ? new Date(me.expiredAt).toISOString().slice(0, 10) : '-';
+    xlEl('point').textContent = me.point === undefined ? '-' : String(me.point);
   } catch {
     xlState.me = null;
-    $('xl-login').classList.remove('hidden');
-    $('xl-app').classList.add('hidden');
+    xlEl('login').classList.remove('hidden');
+    xlEl('app').classList.add('hidden');
   }
 }
 
@@ -1494,7 +1505,7 @@ function renderXlItems() {
   const totalPages = Math.max(1, Math.ceil(xlState.items.length / XL_PAGE_SIZE));
   xlState.page = Math.min(Math.max(0, xlState.page), totalPages - 1);
   const items = xlState.items.slice(xlState.page * XL_PAGE_SIZE, (xlState.page + 1) * XL_PAGE_SIZE);
-  $('xl-list').innerHTML = items.map((item, i) => {
+  xlEl('list').innerHTML = items.map((item, i) => {
     const idx = xlState.page * XL_PAGE_SIZE + i;
     const price = item.priceLabel || (item.price ? formatRp(item.price) : '');
     return '<button class="card xl-item" type="button" data-xl-idx="' + idx + '" style="text-align:left;cursor:pointer">'
@@ -1502,51 +1513,51 @@ function renderXlItems() {
       + (price ? '<div class="muted">' + esc(price) + '</div>' : '')
       + '</button>';
   }).join('') || '<p class="muted">Tidak ada paket.</p>';
-  $('xl-page').textContent = xlState.items.length ? 'Halaman ' + (xlState.page + 1) + '/' + totalPages : '';
-  $('btn-xl-prev').classList.toggle('hidden', totalPages <= 1);
-  $('btn-xl-next').classList.toggle('hidden', totalPages <= 1);
+  xlEl('page').textContent = xlState.items.length ? 'Halaman ' + (xlState.page + 1) + '/' + totalPages : '';
+  $('btn-' + xlOperator + '-prev').classList.toggle('hidden', totalPages <= 1);
+  $('btn-' + xlOperator + '-next').classList.toggle('hidden', totalPages <= 1);
   document.querySelectorAll('[data-xl-idx]').forEach((el) => {
     el.addEventListener('click', () => openXlItem(xlState.items[Number(el.dataset.xlIdx)]));
   });
 }
 
 async function loadXlMenu(kind) {
-  $('xl-info').textContent = 'Memuat...';
-  $('xl-list').innerHTML = '';
+  xlEl('info').textContent = 'Memuat...';
+  xlEl('list').innerHTML = '';
   try {
-    const data = await api('/api/xl/menu?kind=' + encodeURIComponent(kind));
+    const data = await api(xlApiBase() + '/menu?kind=' + encodeURIComponent(kind));
     if (kind === 'quota') {
-      $('xl-info').textContent = 'Paket Saya';
-      $('xl-list').innerHTML = (data.quotas || []).map((q) => {
+      xlEl('info').textContent = 'Paket Saya';
+      xlEl('list').innerHTML = (data.quotas || []).map((q) => {
         const benefits = (q.benefits || []).map((b) => esc(b.name || '')).filter(Boolean).join(', ');
         return '<div class="card"><b>' + esc(q.name || 'Paket') + '</b><div class="muted">' + benefits + '</div></div>';
       }).join('') || '<p class="muted">Tidak ada paket aktif.</p>';
-      $('xl-page').textContent = '';
+      xlEl('page').textContent = '';
       return;
     }
     if (kind === 'history') {
-      $('xl-info').textContent = 'Riwayat Transaksi';
-      $('xl-list').innerHTML = (data.history || []).slice(0, 30).map((h) =>
+      xlEl('info').textContent = 'Riwayat Transaksi';
+      xlEl('list').innerHTML = (data.history || []).slice(0, 30).map((h) =>
         '<div class="card"><b>' + esc(h.title || 'Transaksi') + '</b><div class="muted">'
         + esc(formatRp(h.price || 0)) + ' - ' + esc(h.payment_method_label || '') + ' - ' + esc(h.payment_status || '')
         + '</div></div>').join('') || '<p class="muted">Belum ada riwayat.</p>';
-      $('xl-page').textContent = '';
+      xlEl('page').textContent = '';
       return;
     }
     if (kind === 'notif') {
-      $('xl-info').textContent = 'Notifikasi';
-      $('xl-list').innerHTML = (data.notifications || []).slice(0, 30).map((n) =>
+      xlEl('info').textContent = 'Notifikasi';
+      xlEl('list').innerHTML = (data.notifications || []).slice(0, 30).map((n) =>
         '<div class="card"><b>' + esc(n.title || 'Notifikasi') + '</b><div class="muted">'
         + esc(n.brief_message || '') + '</div></div>').join('') || '<p class="muted">Tidak ada notifikasi.</p>';
-      $('xl-page').textContent = '';
+      xlEl('page').textContent = '';
       return;
     }
     xlState.items = data.items || [];
     xlState.page = 0;
-    $('xl-info').textContent = xlState.items.length + ' paket. Ketuk paket untuk detail dan beli.';
+    xlEl('info').textContent = xlState.items.length + ' paket. Ketuk paket untuk detail dan beli.';
     renderXlItems();
   } catch (err) {
-    $('xl-info').textContent = '';
+    xlEl('info').textContent = '';
     showAlert(err.message, 'error');
   }
 }
@@ -1554,14 +1565,14 @@ async function loadXlMenu(kind) {
 async function openXlItem(item) {
   if (!item) return;
   try {
-    const data = await api('/api/xl/detail', {
+    const data = await api(xlApiBase() + '/detail', {
       method: 'POST',
       body: { actionType: item.actionType, actionParam: item.actionParam },
     });
     if (data.type === 'list') {
       xlState.items = data.items || [];
       xlState.page = 0;
-      $('xl-info').textContent = data.title || 'Daftar paket';
+      xlEl('info').textContent = data.title || 'Daftar paket';
       renderXlItems();
       return;
     }
@@ -1615,13 +1626,13 @@ async function createXlDigitalOrder(merchant) {
     onRetry: () => renderDigitalChoice((next) => createXlDigitalOrder(next)),
   };
   try {
-    const order = await api('/api/xl/digital/order', {
+    const order = await api(xlApiBase() + '/digital/order', {
       method: 'POST',
       body: { optionCode: d.optionCode, bundle: d.bundle || null, title: d.title, merchant },
     });
     renderDigitalOrder(order, handlers);
     if (order.status === 'pending_proof' || order.status === 'proof_received') {
-      pollDigitalOrder('/api/xl/digital/order/' + encodeURIComponent(order.orderId), order, handlers);
+      pollDigitalOrder(xlApiBase() + '/digital/order/' + encodeURIComponent(order.orderId), order, handlers);
     }
   } catch (err) {
     renderDigitalChoice((next) => createXlDigitalOrder(next), err.message);
@@ -1642,7 +1653,7 @@ async function buyXl(method) {
   }
   if (!window.confirm('Beli ' + d.title + ' seharga ' + formatRp(d.price) + ' pakai ' + method + '?')) return;
   try {
-    const data = await api('/api/xl/buy', {
+    const data = await api(xlApiBase() + '/buy', {
       method: 'POST',
       body: {
         optionCode: d.optionCode,
@@ -1664,82 +1675,117 @@ async function buyXl(method) {
   }
 }
 
-$('form-xl-otp').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const btn = $('btn-xl-otp');
-  setBusy(btn, true, 'Mengirim OTP...');
-  try {
-    await api('/api/xl/otp', { method: 'POST', body: { phone: $('input-xl-phone').value } });
-    $('form-xl-verify').classList.remove('hidden');
-    showAlert('Kode OTP dikirim lewat SMS.', 'success');
-  } catch (err) {
-    showAlert(err.message, 'error');
-  } finally {
-    setBusy(btn, false);
-  }
-});
+function bindXlPanel(op) {
+  const label = op === 'axis' ? 'Axis' : 'XL';
+  $('form-' + op + '-otp').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    xlOperator = op;
+    const btn = $('btn-' + op + '-otp');
+    setBusy(btn, true, 'Mengirim OTP...');
+    try {
+      await api('/api/' + op + '/otp', { method: 'POST', body: { phone: $('input-' + op + '-phone').value } });
+      $('form-' + op + '-verify').classList.remove('hidden');
+      showAlert('Kode OTP dikirim lewat SMS ke nomor ' + label + '.', 'success');
+    } catch (err) {
+      showAlert(err.message, 'error');
+    } finally {
+      setBusy(btn, false);
+    }
+  });
+  $('form-' + op + '-verify').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    xlOperator = op;
+    const btn = $('btn-' + op + '-verify');
+    setBusy(btn, true, 'Memproses...');
+    try {
+      await api('/api/' + op + '/verify', { method: 'POST', body: { otp: $('input-' + op + '-otp').value } });
+      showAlert('Login ' + label + ' berhasil.', 'success');
+      await loadXlMe();
+      loadXlMenu('store');
+    } catch (err) {
+      showAlert(err.message, 'error');
+    } finally {
+      setBusy(btn, false);
+    }
+  });
+  $('btn-' + op + '-logout').addEventListener('click', async () => {
+    xlOperator = op;
+    await api('/api/' + op + '/logout', { method: 'POST', body: {} }).catch(() => {});
+    xlState.me = null;
+    loadXlMe().catch(() => {});
+  });
+  document.querySelectorAll('[data-' + op + '-kind]').forEach((el) => {
+    el.addEventListener('click', () => { xlOperator = op; loadXlMenu(el.dataset[op + 'Kind']); });
+  });
+  $('btn-' + op + '-prev').addEventListener('click', () => { xlOperator = op; xlState.page -= 1; renderXlItems(); });
+  $('btn-' + op + '-next').addEventListener('click', () => { xlOperator = op; xlState.page += 1; renderXlItems(); });
+}
 
-$('form-xl-verify').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const btn = $('btn-xl-verify');
-  setBusy(btn, true, 'Memproses...');
-  try {
-    await api('/api/xl/verify', { method: 'POST', body: { otp: $('input-xl-otp').value } });
-    showAlert('Login XL berhasil.', 'success');
-    await loadXlMe();
-    loadXlMenu('store');
-  } catch (err) {
-    showAlert(err.message, 'error');
-  } finally {
-    setBusy(btn, false);
-  }
-});
-
-$('btn-xl-logout').addEventListener('click', async () => {
-  await api('/api/xl/logout', { method: 'POST', body: {} }).catch(() => {});
-  xlState.me = null;
-  loadXlMe().catch(() => {});
-});
-
-document.querySelectorAll('[data-xl-kind]').forEach((el) => {
-  el.addEventListener('click', () => loadXlMenu(el.dataset.xlKind));
-});
-$('btn-xl-prev').addEventListener('click', () => { xlState.page -= 1; renderXlItems(); });
-$('btn-xl-next').addEventListener('click', () => { xlState.page += 1; renderXlItems(); });
-
-
-/* Jendela operator: Smartfren dan XL terpisah, tidak campur. */
+/* Jendela operator: Smartfren, XL, dan Axis terpisah, tidak campur.
+ * Panel Axis kloning panel XL (mesin sama), id dan teks diganti. */
 const xlWindow = document.createElement('section');
 xlWindow.id = 'xl-window';
 xlWindow.className = 'catalog hidden';
+const axisWindow = document.createElement('section');
+axisWindow.id = 'axis-window';
+axisWindow.className = 'catalog hidden';
 const xlPanel = $('panel-xl');
 if (xlPanel) {
   xlPanel.classList.remove('hidden');
+  const axisPanel = xlPanel.cloneNode(true);
+  axisPanel.id = 'panel-axis';
+  axisPanel.querySelectorAll('[id]').forEach((el) => { el.id = el.id.replace(/xl/g, 'axis'); });
+  axisPanel.querySelectorAll('[data-xl-kind]').forEach((el) => {
+    el.dataset.axisKind = el.dataset.xlKind;
+    el.removeAttribute('data-xl-kind');
+  });
+  axisPanel.querySelectorAll('label[for]').forEach((el) => {
+    el.htmlFor = el.htmlFor.replace(/xl/g, 'axis');
+  });
+  const walk = document.createTreeWalker(axisPanel, NodeFilter.SHOW_TEXT);
+  const texts = [];
+  while (walk.nextNode()) texts.push(walk.currentNode);
+  texts.forEach((node) => { node.textContent = node.textContent.replace(/\bXL\b/g, 'Axis'); });
+  const axisPhone = axisPanel.querySelector('#input-axis-phone');
+  if (axisPhone) axisPhone.placeholder = '0831xxxxxxx';
   xlWindow.appendChild(xlPanel);
+  axisWindow.appendChild(axisPanel);
   const katalog = $('katalog');
-  if (katalog && katalog.parentNode) katalog.parentNode.insertBefore(xlWindow, katalog.nextSibling);
+  if (katalog && katalog.parentNode) {
+    katalog.parentNode.insertBefore(axisWindow, katalog.nextSibling);
+    katalog.parentNode.insertBefore(xlWindow, katalog.nextSibling);
+  }
 }
+bindXlPanel('xl');
+bindXlPanel('axis');
 
 function setOperator(op) {
-  const isXl = op === 'xl';
+  const isXlLike = op === 'xl' || op === 'axis';
+  if (isXlLike) xlOperator = op;
   try { localStorage.setItem('arkael-operator', op); } catch {}
-  $('op-smartfren').classList.toggle('active', !isXl);
-  $('op-xl').classList.toggle('active', isXl);
-  $('op-info').textContent = isXl
-    ? 'Jendela XL: login, paket, poin, dan riwayat XL. Smartfren disembunyikan.'
-    : 'Jendela Smartfren: login, katalog, poin, dan riwayat Smartfren.';
+  $('op-smartfren').classList.toggle('active', op === 'smartfren');
+  $('op-xl').classList.toggle('active', op === 'xl');
+  const opAxis = $('op-axis');
+  if (opAxis) opAxis.classList.toggle('active', op === 'axis');
+  $('op-info').textContent = op === 'axis'
+    ? 'Jendela Axis: login OTP nomor Axis, paket, poin, dan riwayat Axis. Operator lain disembunyikan.'
+    : op === 'xl'
+      ? 'Jendela XL: login, paket, poin, dan riwayat XL. Smartfren disembunyikan.'
+      : 'Jendela Smartfren: login, katalog, poin, dan riwayat Smartfren.';
   ['view-login', 'view-app', 'katalog', 'cara-beli'].forEach((id) => {
     const el = $(id);
-    if (el) el.style.display = isXl ? 'none' : '';
+    if (el) el.style.display = isXlLike ? 'none' : '';
   });
   const laris = $('xl-laris');
-  if (laris) laris.classList.toggle('hidden', !isXl);
-  xlWindow.classList.toggle('hidden', !isXl);
-  if (isXl) loadXlMe().catch(() => {});
+  if (laris) laris.classList.toggle('hidden', op !== 'xl');
+  xlWindow.classList.toggle('hidden', op !== 'xl');
+  axisWindow.classList.toggle('hidden', op !== 'axis');
+  if (isXlLike) loadXlMe().catch(() => {});
 }
 
 $('op-smartfren').addEventListener('click', () => setOperator('smartfren'));
 $('op-xl').addEventListener('click', () => setOperator('xl'));
+if ($('op-axis')) $('op-axis').addEventListener('click', () => setOperator('axis'));
 
 document.querySelectorAll('[data-open-xl]').forEach((el) => {
   el.addEventListener('click', () => {
@@ -1752,7 +1798,8 @@ document.querySelectorAll('[data-open-smartfren]').forEach((el) => {
 });
 
 try {
-  if (localStorage.getItem('arkael-operator') === 'xl') setOperator('xl');
+  const savedOp = localStorage.getItem('arkael-operator');
+  if (savedOp === 'xl' || savedOp === 'axis') setOperator(savedOp);
 } catch {}
 
 
@@ -1761,14 +1808,16 @@ document.querySelectorAll('[data-bottom]').forEach((el) => {
     document.querySelectorAll('[data-bottom]').forEach((b) => b.classList.remove('active'));
     el.classList.add('active');
     const target = el.dataset.bottom;
-    if (target === 'xl') {
-      setOperator('xl');
-      setTimeout(() => xlWindow.scrollIntoView({ behavior: 'smooth' }), 50);
+    if (target === 'xl' || target === 'axis') {
+      setOperator(target);
+      const win = target === 'axis' ? axisWindow : xlWindow;
+      setTimeout(() => win.scrollIntoView({ behavior: 'smooth' }), 50);
     } else if (target === 'smartfren') {
       setOperator('smartfren');
       const katalog = $('katalog');
       if (katalog) katalog.scrollIntoView({ behavior: 'smooth' });
     } else if (target === 'bantuan') {
+      setOperator('smartfren');
       const cara = $('cara-beli');
       if (cara) {
         cara.classList.remove('hidden');
@@ -1789,7 +1838,7 @@ document.querySelectorAll('[data-xl-laris]').forEach((el) => {
     setTimeout(() => xlWindow.scrollIntoView({ behavior: 'smooth' }), 50);
     const idx = Number(el.dataset.xlLaris);
     try {
-      const data = await api('/api/xl/menu?kind=hot');
+      const data = await api(xlApiBase() + '/menu?kind=hot');
       const items = data.items || [];
       /* Urutan beranda: 6 bundle dulu, lalu 3 HOT single.
          Urutan menu HOT: 3 single dulu, lalu 6 bundle. */

@@ -15,11 +15,15 @@ const XL_COOKIE = 'arkael_xl_session';
 const XL_COOKIE_MAX_AGE = 7 * 24 * 60 * 60;
 
 function createXlWeb(options = {}) {
+  /* Axis memakai mesin XL Axiata yang sama, cookie + sesi terpisah. */
+  const operator = options.operator === 'axis' ? 'axis' : 'xl';
+  const opLabel = operator === 'axis' ? 'Axis' : 'XL';
+  const cookieName = operator === 'axis' ? 'arkael_axis_session' : XL_COOKIE;
   const secret = options.secret || process.env.SESSION_SECRET || '';
   const xlApi = options.xlApi || defaultXlApi;
   const sessions = createXlSessionsStore({
     secret,
-    file: options.sessionsFile || path.join(__dirname, 'data', 'xl-sessions.enc'),
+    file: options.sessionsFile || path.join(__dirname, 'data', operator + '-sessions.enc'),
   });
   const orders = options.orders || null;
   const digitalMarkup = Number(options.digitalMarkup) > 0 ? Number(options.digitalMarkup) : 1500;
@@ -33,7 +37,7 @@ function createXlWeb(options = {}) {
 
   function cookieHeader(req, value, maxAge, helpers) {
     const attrs = [
-      `${XL_COOKIE}=${encodeURIComponent(value)}`,
+      `${cookieName}=${encodeURIComponent(value)}`,
       'Path=/',
       'HttpOnly',
       'SameSite=Lax',
@@ -45,7 +49,7 @@ function createXlWeb(options = {}) {
 
   function xlIdOf(req, helpers) {
     const cookies = helpers.parseCookies(req);
-    const raw = cookies[XL_COOKIE] || '';
+    const raw = cookies[cookieName] || '';
     // Cookie berisi id acak + tanda tangan HMAC supaya tidak bisa ditebak.
     const [id, sig] = raw.split('.');
     if (!id || !sig) return null;
@@ -251,9 +255,9 @@ function createXlWeb(options = {}) {
 
   function digitalKey(body) {
     if (body.bundle && Array.isArray(body.bundle.items) && body.bundle.items.length) {
-      return 'DIGITAL-XL-BUNDLE-' + body.bundle.items.map((i) => String(i.item_code || '')).join('+');
+      return 'DIGITAL-' + opLabel.toUpperCase() + '-BUNDLE-' + body.bundle.items.map((i) => String(i.item_code || '')).join('+');
     }
-    return 'DIGITAL-XL-' + String(body.optionCode || '');
+    return 'DIGITAL-' + opLabel.toUpperCase() + '-' + String(body.optionCode || '');
   }
 
   async function digitalBasePrice(auth, body) {
@@ -286,7 +290,7 @@ function createXlWeb(options = {}) {
       if (pathname === '/api/xl/otp' && req.method === 'POST') {
         const body = await readJsonBody(req);
         const norm = xlApi.normalizePhone(String(body.phone || ''));
-        if (!norm.valid) return sendError(res, 400, 'Nomor XL tidak valid. Contoh: 0877xxxxxxx.');
+        if (!norm.valid) return sendError(res, 400, `Nomor ${opLabel} tidak valid. Contoh: ${operator === 'axis' ? '0831xxxxxxx' : '0877xxxxxxx'}.`);
         const otp = await xlApi.requestOtp(norm.national);
         let id = xlIdOf(req, helpers);
         let header = null;
@@ -321,7 +325,7 @@ function createXlWeb(options = {}) {
       }
 
       const auth = requireSession(req, helpers);
-      if (!auth) return sendError(res, 401, 'Belum login XL. Masuk pakai OTP dulu.');
+      if (!auth) return sendError(res, 401, `Belum login ${opLabel}. Masuk pakai OTP dulu.`);
       const { id, session } = auth;
 
       if (pathname === '/api/xl/me' && req.method === 'GET') {
@@ -373,7 +377,7 @@ function createXlWeb(options = {}) {
         // server; persetujuan bukti tetap admin di bot.
         const order = issueDigitalOrder({
           orders, qris: qrisDyn, mdn: session.phone, key: digitalKey(body),
-          operator: 'xl', packageName: String(body.title || 'Paket XL'),
+          operator, packageName: String(body.title || ('Paket ' + opLabel)),
           basePrice, markup: digitalMarkup, merchant: body.merchant,
         });
         return sendJson(res, 200, digitalView(order));
