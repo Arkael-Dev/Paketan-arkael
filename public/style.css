@@ -1484,3 +1484,11 @@ body{padding-bottom:96px}
 .chip.active{background:var(--jla-blue)!important;color:#fff!important;border-color:var(--jla-blue)!important}
 a.card{text-decoration:none!important;color:inherit!important}
 a.card h3,a.card p{text-decoration:none!important}
+
+.paket-marquee{overflow:hidden;margin:18px 0 6px;padding:10px 0;mask-image:linear-gradient(90deg,transparent,#000 6%,#000 94%,transparent)}
+.paket-marquee-track{display:flex;gap:12px;width:max-content;animation:paket-jalan 28s linear infinite}
+.paket-marquee:hover .paket-marquee-track{animation-play-state:paused}
+.marquee-card{display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:16px;background:#fff;border:1px solid rgba(0,87,184,.16);box-shadow:0 6px 18px rgba(10,37,64,.08);font-weight:700;white-space:nowrap}
+.marquee-card small{display:block;color:var(--jla-blue);font-weight:800}
+.marquee-logo{display:inline-grid;place-items:center;width:36px;height:36px;border-radius:10px;color:#fff;font-size:.8rem}
+@keyframes paket-jalan{from{transform:translateX(0)}to{transform:translateX(-50%)}}
