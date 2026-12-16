@@ -259,14 +259,14 @@ test('non-admin: SKU admin tersembunyi, beli terkunci biaya admin, SKU manual te
   assert.equal(qrisAdminSku.status, 403);
   assert.match(qrisAdminSku.data.error, /biaya admin/i);
 
-  // Non-admin tetap boleh QRIS paket katalog biasa.
+  // Non-admin bayar digital lewat admin: QRIS paket terkunci sampai
+  // order digital disetujui (diuji lengkap di tes bayar digital markup).
   const qris = await api(base, '/api/buy/qris', cookie, {
     method: 'POST',
     body: { code: 'NS8GB1D' },
   });
-  assert.equal(qris.status, 200);
-  assert.equal(qris.data.reference, 'ref-tes-123');
-  assert.ok(qris.data.qrImage.startsWith('data:image/png'));
+  assert.equal(qris.status, 403);
+  assert.match(qris.data.error, /bayar digital/i);
 
   const statusRes = await api(base, '/api/buy/qris/status?reference=ref-tes-123', cookie);
   assert.equal(statusRes.data.status, 'paid');
@@ -560,4 +560,66 @@ test('qris-admin.png: 404 jelas bila belum dipasang, 200 bila file ada', async (
   assert.match(res.headers.get('content-type') || '', /image\/png/);
   const bytes = Buffer.from(await res.arrayBuffer());
   assert.ok(bytes.length > 0);
+});
+
+test('bayar digital markup: order total harga+1500, QRIS paket terkunci sampai approved', async (t) => {
+  const dir = tempDir(t);
+  const ordersFile = path.join(dir, 'orders.json');
+  const base = await startServer(t, { ordersFile });
+  const { cookie } = await login(base, USER_MDN);
+
+  // QRIS paket langsung ditolak sebelum order digital disetujui.
+  const locked = await api(base, '/api/buy/qris', cookie, {
+    method: 'POST', body: { code: 'NS8GB1D' },
+  });
+  assert.equal(locked.status, 403);
+
+  const created = await api(base, '/api/digital/order', cookie, {
+    method: 'POST', body: { code: 'NS8GB1D' },
+  });
+  assert.equal(created.status, 200);
+  assert.match(created.data.orderId, /^AP-/);
+  assert.equal(created.data.markup, 1500);
+  assert.equal(created.data.total, created.data.basePrice + 1500);
+  assert.equal(created.data.status, 'pending_proof');
+  assert.equal(created.data.qrisImageUrl, '/qris-admin.png');
+
+  // Paket khusus admin tidak ikut markup; alur biaya admin lama.
+  const adminOnly = await api(base, '/api/digital/order', cookie, {
+    method: 'POST', body: { code: ADMIN_SKU },
+  });
+  assert.equal(adminOnly.status, 400);
+
+  // Admin menyetujui lewat store bersama (bot memakai file yang sama).
+  const orders = createOrdersStore({ file: ordersFile });
+  orders.update(created.data.orderId, { status: 'approved' });
+  const status = await api(base, '/api/digital/order/' + created.data.orderId, cookie);
+  assert.equal(status.data.status, 'approved');
+
+  const qris = await api(base, '/api/buy/qris', cookie, {
+    method: 'POST', body: { code: 'NS8GB1D' },
+  });
+  assert.equal(qris.status, 200);
+  assert.equal(orders.get(created.data.orderId).status, 'used');
+});
+
+test('Tanya AI: belum aktif tanpa key, aktif dengan mock Arkael AI', async (t) => {
+  const off = await startServer(t, { arkaelAiApiKey: '' });
+  const r1 = await api(off, '/api/ai/chat', null, { method: 'POST', body: { message: 'cara beli XL' } });
+  assert.equal(r1.status, 200);
+  assert.equal(r1.data.enabled, false);
+  let seen = null;
+  const on = await startServer(t, {
+    arkaelAiApiKey: 'kunci-tes-ai',
+    aiFetch: async (url, opts) => {
+      seen = { url, body: JSON.parse(opts.body), auth: opts.headers.Authorization };
+      return { ok: true, json: async () => ({ choices: [{ message: { content: 'Login OTP XL lalu pilih paket.' } }] }) };
+    },
+  });
+  const r2 = await api(on, '/api/ai/chat', null, { method: 'POST', body: { message: 'cara beli XL' } });
+  assert.equal(r2.status, 200);
+  assert.match(r2.data.reply, /Login OTP XL/);
+  assert.equal(seen.url, 'https://arkaelai.us.ci/v1/chat/completions');
+  assert.equal(seen.body.model, 'arkael-ai');
+  assert.match(seen.body.messages[0].content, /TIDAK boleh menyetujui pembayaran/);
 });

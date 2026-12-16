@@ -38,6 +38,9 @@ const ADMIN_ONLY_SKUS = ['UNL40K28D5G_CLM', 'UNL45K28D5G_CLM', 'UNL50K28D5G_CLM'
 /** Biaya admin default untuk paket khusus admin (env ADMIN_FEE). */
 const DEFAULT_ADMIN_FEE = 5000;
 
+/** Markup bayar digital (QRIS/e-wallet lewat admin), env DIGITAL_MARKUP. */
+const DEFAULT_DIGITAL_MARKUP = 1500;
+
 /** Bot Telegram tempat pengguna mengirim screenshot bukti biaya admin. */
 const BOT_USERNAME = '@unlimitedpaket_bot';
 const BOT_URL = 'https://t.me/unlimitedpaket_bot';
@@ -164,6 +167,10 @@ function publicSku(sku, adminFee) {
         ? Number(adminFee)
         : DEFAULT_ADMIN_FEE
       : null,
+    // Bayar digital lewat admin: harga asli + markup. Paket khusus admin
+    // (Unlimited) TIDAK ikut markup ini; biayanya tetap adminFee di atas.
+    digitalMarkup: adminOnly ? null : DEFAULT_DIGITAL_MARKUP,
+    digitalTotal: adminOnly ? null : (Number(sku.price) || 0) + DEFAULT_DIGITAL_MARKUP,
   };
 }
 
@@ -235,6 +242,10 @@ function createServer(options = {}) {
     Number(options.adminFee ?? process.env.ADMIN_FEE) > 0
       ? Number(options.adminFee ?? process.env.ADMIN_FEE)
       : DEFAULT_ADMIN_FEE;
+  const digitalMarkup =
+    Number(options.digitalMarkup ?? process.env.DIGITAL_MARKUP) > 0
+      ? Number(options.digitalMarkup ?? process.env.DIGITAL_MARKUP)
+      : DEFAULT_DIGITAL_MARKUP;
   const orders = options.orders || createOrdersStore({ file: options.ordersFile });
   const skuStore = options.skuStore || createSkuStore({ file: options.skuStoreFile });
   /* Statistik trafik domain ini saja (layanan terpisah dari Clipper+AI). */
@@ -264,8 +275,9 @@ function createServer(options = {}) {
     console.warn('SESSION_SECRET belum diisi; memakai kunci sementara (sesi hilang saat restart).');
   }
 
-  const xlWeb = createXlWeb({ secret: sessionSecret });
+  const xlWeb = createXlWeb({ secret: sessionSecret, orders, digitalMarkup, botUsername: BOT_USERNAME, botUrl: BOT_URL });
   const otpHits = new Map(); // "mdn|ip" -> [timestamp]
+  const aiHits = new Map(); // ip -> [timestamp] rate limit Tanya AI
   const buyLocks = new Set(); // mdn yang sedang proses beli
 
   function clientIp(req) {
@@ -762,6 +774,21 @@ function createServer(options = {}) {
       // jalurnya biaya admin + persetujuan + potong pulsa.
       return sendError(res, 403, adminFeeRequiredMessage());
     }
+    // Bayar digital non-admin: QRIS paket hanya dibuat setelah order
+    // digital (harga + markup ke QRIS admin) disetujui admin. QRIS paket
+    // ini yang dibayar admin dari uang pembeli, bukan pembeli bayar dua kali.
+    let digitalOrder = null;
+    if (!auth.isAdmin) {
+      digitalOrder = orders.findApprovedUnused(
+        smartfren.normalizeMdn(auth.session.mdn),
+        'DIGITAL-SF-' + target.code,
+      );
+      if (!digitalOrder) {
+        return sendError(res, 403,
+          'Bayar digital lewat admin dulu: buat order Bayar Digital di detail paket, ' +
+          'bayar ke QRIS admin, kirim bukti ke bot, tunggu persetujuan admin.');
+      }
+    }
 
     const lockKey = smartfren.normalizeMdn(auth.session.mdn);
     if (buyLocks.has(lockKey)) {
@@ -786,6 +813,7 @@ function createServer(options = {}) {
         );
         return sendError(res, 502, friendlyBuyError(err, auth.isAdmin), {}, err.raw ? { raw: err.raw } : null);
       }
+      if (digitalOrder) orders.markUsed(digitalOrder.id);
       sendJson(
         res,
         200,
@@ -876,6 +904,107 @@ function createServer(options = {}) {
       return sendError(res, 404, 'Order tidak ditemukan.');
     }
     sendJson(res, 200, adminFeeOrderView(order), authHeaders(auth));
+  }
+
+
+  /* -------- bayar digital markup admin (Smartfren non-adminOnly) -------- */
+
+  function digitalOrderView(order) {
+    return {
+      ok: true,
+      orderId: order.id,
+      operator: order.operator || 'smartfren',
+      packageName: order.packageName || '',
+      basePrice: order.basePrice || 0,
+      markup: order.markup || digitalMarkup,
+      total: order.total || order.fee || 0,
+      fee: order.fee,
+      status: order.status,
+      qrisImageUrl: '/qris-admin.png',
+      botUsername: BOT_USERNAME,
+      botUrl: BOT_URL,
+      createdAt: order.createdAt,
+      expiresAt: order.expiresAt,
+    };
+  }
+
+  async function handleDigitalOrderCreate(req, res) {
+    const auth = await requireAuth(req);
+    if (!auth) return sendError(res, 401, 'Masuk dulu dengan OTP.');
+    const body = await readJsonBody(req);
+    const code = String(body.code || '').trim();
+    if (!code) return sendError(res, 400, 'Kode paket kosong.');
+    const sku = effectiveByCode(code);
+    if (!sku) return sendError(res, 404, 'Paket tidak ditemukan.');
+    if (isAdminOnlyCode(sku.code)) {
+      // Unlimited khusus admin: biaya admin beda, alur lama, bukan markup.
+      return sendError(res, 400, 'Paket khusus admin memakai biaya admin, bukan bayar digital markup.');
+    }
+    const basePrice = Number(sku.price) || 0;
+    if (!basePrice) return sendError(res, 400, 'Harga paket belum diketahui.');
+    const total = basePrice + digitalMarkup;
+    const mdn = smartfren.normalizeMdn(auth.session.mdn);
+    const key = 'DIGITAL-SF-' + sku.code;
+    const existing = orders.findActive(mdn, key);
+    const order = existing || orders.create({
+      mdn, sku: key, fee: total, kind: 'digital', operator: 'smartfren',
+      packageName: sku.name || sku.code, basePrice, markup: digitalMarkup, total,
+    });
+    if (!existing) console.log(`[digital] order=${order.id} code=${sku.code} total=${total} dibuat`);
+    sendJson(res, 200, digitalOrderView(order), authHeaders(auth));
+  }
+
+  async function handleDigitalOrderGet(req, res, id) {
+    const auth = await requireAuth(req);
+    if (!auth) return sendError(res, 401, 'Masuk dulu dengan OTP.');
+    const order = orders.get(id);
+    const mdn = smartfren.normalizeMdn(auth.session.mdn);
+    if (!order || order.kind !== 'digital' || smartfren.normalizeMdn(order.mdn) !== mdn) {
+      return sendError(res, 404, 'Order tidak ditemukan.');
+    }
+    sendJson(res, 200, digitalOrderView(order), authHeaders(auth));
+  }
+
+
+  /* -------- Tanya AI Arkael -------- */
+  async function handleAiChat(req, res) {
+    const ip = clientIp(req) || 'unknown';
+    const now = Date.now();
+    const hits = (aiHits.get(ip) || []).filter((t) => now - t < 10 * 60 * 1000);
+    if (hits.length >= 10) return sendError(res, 429, 'Terlalu banyak pertanyaan. Coba lagi beberapa menit.');
+    hits.push(now); aiHits.set(ip, hits);
+    const body = await readJsonBody(req);
+    const message = String(body.message || '').trim().slice(0, 1000);
+    if (!message) return sendError(res, 400, 'Pertanyaan kosong.');
+    const apiKey = options.arkaelAiApiKey !== undefined ? options.arkaelAiApiKey : process.env.ARKAEL_AI_API_KEY || '';
+    if (!apiKey) return sendJson(res, 200, { ok: true, enabled: false, reply: 'Tanya AI belum diaktifkan admin. Silakan tanya lewat bot Telegram ' + BOT_USERNAME + '.' });
+    const baseUrl = String(options.arkaelAiBaseUrl || process.env.ARKAEL_AI_BASE_URL || 'https://arkaelai.us.ci/v1').replace(/\/+$/, '');
+    const model = String(options.arkaelAiModel || process.env.ARKAEL_AI_MODEL || 'arkael-ai');
+    let adminContext = '';
+    try {
+      const auth = await requireAuth(req);
+      if (auth && auth.isAdmin) {
+        const pending = orders.all().filter((o) => o.kind === 'digital' && ['pending_proof','proof_received'].includes(o.status));
+        adminContext = '\n\nKonteks admin (pantau order digital menunggu persetujuan, total ' + pending.length + '): ' +
+          (pending.slice(0, 20).map((o) => o.id + ' ' + (o.operator || '') + ' ' + (o.packageName || o.sku || '') + ' total Rp' + (o.total || o.fee || 0) + ' status ' + o.status + ' nomor ***' + String(o.mdn || '').slice(-4)).join('; ') || 'tidak ada') +
+          '. AI hanya merangkum, TIDAK boleh menyetujui/menolak pembayaran; persetujuan hanya admin di bot.';
+      }
+    } catch {}
+    const system = 'Kamu asisten Arkael Paket. Bantu pembeli cara beli paket Smartfren dan XL, login OTP, bayar pulsa harga asli langsung operator, bayar digital QRIS/e-wallet lewat admin (harga asli + markup Rp' + digitalMarkup + ', kirim bukti + kode order ke bot ' + BOT_USERNAME + ', tunggu persetujuan admin), paket Unlimited khusus admin biaya adminnya beda. Jawab Bahasa Indonesia singkat jelas. Kamu TIDAK boleh menyetujui pembayaran, menjanjikan paket aktif, atau meminta OTP/password/bukti berisi data sensitif.' + adminContext;
+    const doFetch = options.aiFetch || fetch;
+    let upstream;
+    try {
+      upstream = await doFetch(baseUrl + '/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
+        body: JSON.stringify({ model, messages: [{ role: 'system', content: system }, { role: 'user', content: message }] }),
+        signal: AbortSignal.timeout ? AbortSignal.timeout(30000) : undefined,
+      });
+    } catch { return sendError(res, 502, 'AI sedang tidak bisa dihubungi. Coba lagi.'); }
+    const data = await upstream.json().catch(() => ({}));
+    const reply = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+    if (!upstream.ok || !reply) return sendError(res, 502, 'AI sedang tidak bisa menjawab. Coba lagi.');
+    sendJson(res, 200, { ok: true, enabled: true, reply: String(reply).slice(0, 4000) });
   }
 
   /**
@@ -1131,6 +1260,14 @@ function createServer(options = {}) {
         const id = decodeURIComponent(pathname.slice('/api/admin-fee/order/'.length));
         return await handleAdminFeeOrderGet(req, res, id);
       }
+      if (pathname === '/api/digital/order' && req.method === 'POST') {
+        return await handleDigitalOrderCreate(req, res);
+      }
+      if (pathname.startsWith('/api/digital/order/') && req.method === 'GET') {
+        const id = decodeURIComponent(pathname.slice('/api/digital/order/'.length));
+        return await handleDigitalOrderGet(req, res, id);
+      }
+      if (pathname === '/api/ai/chat' && req.method === 'POST') return await handleAiChat(req, res);
       if (pathname === '/qris-admin.png' && (req.method === 'GET' || req.method === 'HEAD')) {
         return handleQrisAdminImage(req, res);
       }
@@ -1165,6 +1302,7 @@ module.exports = {
   isHiddenCode,
   ADMIN_ONLY_SKUS,
   DEFAULT_ADMIN_FEE,
+  DEFAULT_DIGITAL_MARKUP,
   BOT_USERNAME,
   COOKIE_NAME,
 };

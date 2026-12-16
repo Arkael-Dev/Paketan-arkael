@@ -1642,3 +1642,18 @@ html[data-theme="dark"] .hero-people figcaption span{color:#c3d7f2}
 html[data-theme="dark"] .bottom-nav{background:rgba(12,35,66,.96);border-color:#1d3d66}
 html[data-theme="dark"] .bottom-nav button{color:#c3d7f2}
 @media(max-width:760px){.bottom-nav .nav-logo{width:30px;height:30px}.bottom-nav button{font-size:.7rem;padding:4px 2px}}
+
+.ai-fab{position:fixed;right:16px;bottom:calc(96px + env(safe-area-inset-bottom));z-index:60;background:#0057ff;color:#fff;border:0;border-radius:999px;padding:12px 18px;font-weight:700;box-shadow:0 10px 26px rgba(0,87,255,.35);cursor:pointer}
+.ai-panel{position:fixed;right:16px;bottom:calc(150px + env(safe-area-inset-bottom));z-index:61;width:min(360px,calc(100vw - 32px));background:#fff;color:#0a2540;border:1px solid #dbe7f5;border-radius:18px;box-shadow:0 18px 44px rgba(10,37,64,.22);overflow:hidden}
+.ai-panel.hidden{display:none}
+.ai-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#0a2540;color:#fff}
+.ai-head button{background:none;border:0;color:#fff;font-size:22px;cursor:pointer}
+.ai-messages{max-height:300px;overflow:auto;padding:12px;display:grid;gap:8px}
+.ai-msg{margin:0;padding:9px 11px;border-radius:12px;font-size:.9rem;line-height:1.45;white-space:pre-wrap}
+.ai-bot{background:#eef4ff}.ai-user{background:#0057ff;color:#fff;justify-self:end}
+.ai-form{display:flex;gap:8px;padding:12px;border-top:1px solid #dbe7f5}
+.ai-form input{flex:1;border:1px solid #c9d9ee;border-radius:10px;padding:10px}
+.ai-form button{background:#0057ff;color:#fff;border:0;border-radius:10px;padding:10px 14px;font-weight:700;cursor:pointer}
+html[data-theme="dark"] .ai-panel{background:#0c2342;color:#fff;border-color:#1d3d66}
+html[data-theme="dark"] .ai-bot{background:#12325e}
+@media(min-width:761px){.ai-fab{bottom:24px}.ai-panel{bottom:78px}}

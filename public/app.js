@@ -597,8 +597,8 @@ function renderDetail(pkg, balance) {
           formatRp(pkg.adminFee || 5000) +
           ' yang dibayar ke QRIS admin dan disetujui admin sebelum harga paket dipotong dari pulsa kamu.</p>'
         : '') +
-      '<button id="btn-login-to-buy" class="btn btn-primary btn-block" type="button">Masuk untuk Beli</button>' +
-      '<p class="pay-note">Masuk pakai nomor Smartfren kamu dan kode OTP, lalu bayar pakai QRIS.</p>' +
+      '<button id="btn-login-to-buy" class="btn btn-primary btn-block" type="button">Bayar QRIS / E-Wallet</button>' +
+      '<p class="pay-note">Masuk pakai nomor Smartfren dan kode OTP dulu. QRIS bisa dibayar pakai DANA, GoPay, OVO, ShopeePay, dan bank.</p>' +
       '</div>';
   } else if (needsAdminFee) {
     // Paket khusus admin untuk non-admin: alur biaya admin, bukan QRIS
@@ -624,7 +624,13 @@ function renderDetail(pkg, balance) {
       pulsaButton +
       (pkg.adminOnly
         ? '<p class="pay-note">Paket ini hanya bisa dibayar potong pulsa, QRIS Smartfren menolaknya.</p>'
-        : '<button id="btn-buy-qris" class="btn btn-primary btn-block" type="button">Bayar QRIS</button>') +
+        : isAdmin
+          ? '<button id="btn-buy-qris" class="btn btn-primary btn-block" type="button">Bayar QRIS / E-Wallet</button>'
+          : '<button id="btn-digital" class="btn btn-primary btn-block" type="button">Bayar Digital (Admin) ' +
+            formatRp(pkg.digitalTotal || pkg.price + 1500) + '</button>' +
+            '<p class="pay-note">Harga paket ' + formatRp(pkg.price) + ' + biaya digital ' +
+            formatRp(pkg.digitalMarkup || 1500) + '. Bayar ke QRIS admin pakai DANA, GoPay, OVO, ShopeePay, atau bank, kirim bukti, admin setujui, lalu paket dibelikan ke nomor kamu. Bayar pulsa tetap harga asli.</p>' +
+            '<div id="digital-area"></div>') +
       '</div>';
   }
 
@@ -656,6 +662,8 @@ function renderDetail(pkg, balance) {
   if (btnPulsa) btnPulsa.addEventListener('click', confirmPulsa);
   const btnQris = $('btn-buy-qris');
   if (btnQris) btnQris.addEventListener('click', buyQris);
+  const btnDigital = $('btn-digital');
+  if (btnDigital) btnDigital.addEventListener('click', () => startDigitalOrder(pkg));
   if (needsAdminFee) initAdminFee(pkg);
 }
 
@@ -855,6 +863,81 @@ async function initAdminFee(pkg) {
   } catch {
     clearSavedOrderId(pkg.code);
   }
+}
+
+
+/* ---------------- bayar digital markup admin ---------------- */
+
+const DIGITAL_STATUS_TEXT = {
+  pending_proof: 'Menunggu bukti pembayaran. Kirim screenshot bukti + kode order ke bot Telegram.',
+  proof_received: 'Bukti diterima. Menunggu persetujuan admin.',
+  approved: 'Disetujui admin. Paket akan dibelikan admin ke nomor kamu.',
+  rejected: 'Ditolak admin. Periksa bukti pembayaranmu, lalu buat order baru.',
+  expired: 'Kode order kedaluwarsa. Buat order baru untuk melanjutkan.',
+  used: 'Order digital sudah dipakai untuk pembelian paket ini.',
+};
+
+let digitalTimer = null;
+function stopDigitalPolling() {
+  if (digitalTimer) { clearInterval(digitalTimer); digitalTimer = null; }
+}
+
+function renderDigitalOrder(order, onApproved) {
+  const area = $('digital-area');
+  if (!area) return;
+  const showQris = order.status === 'pending_proof' || order.status === 'proof_received';
+  area.innerHTML =
+    '<div class="admin-fee-box"><h3>Bayar Digital ' + formatRp(order.total) + '</h3>' +
+    '<p class="muted small">Harga paket ' + formatRp(order.basePrice) + ' + biaya digital ' +
+    formatRp(order.markup) + ' = <b>' + formatRp(order.total) + '</b>.</p>' +
+    (showQris
+      ? '<div class="qr-wrap"><img alt="QRIS admin" src="' + esc(order.qrisImageUrl || '/qris-admin.png') + '"></div>' +
+        '<p class="muted small">Pindai QRIS admin di atas, bayar tepat ' + formatRp(order.total) +
+        ' pakai DANA, GoPay, OVO, ShopeePay, atau bank. Lalu kirim screenshot bukti + kode order sebagai caption ke bot Telegram ' +
+        '<a href="' + esc(order.botUrl || 'https://t.me/unlimitedpaket_bot') + '" target="_blank" rel="noopener">' +
+        esc(order.botUsername || '@unlimitedpaket_bot') + '</a>. Setelah admin menyetujui, paket dibelikan ke nomor kamu. Pulsa kamu tidak dipotong untuk bayar digital ini.</p>'
+      : '') +
+    '<div class="muted small">Kode order kamu</div><div class="admin-fee-code">' + esc(order.orderId) + '</div>' +
+    '<div class="admin-fee-status is-' + esc(order.status) + '">' +
+    esc(DIGITAL_STATUS_TEXT[order.status] || order.status) + '</div>' +
+    (order.status === 'approved' && onApproved
+      ? '<button id="btn-digital-exec" class="btn btn-primary btn-block" type="button">Buat Pembayaran Paket untuk Admin</button>' +
+        '<p class="pay-note">Tombol ini membuat QRIS/e-wallet paket harga asli dari akun kamu. Yang membayarnya admin dari uang yang sudah kamu kirim, bukan kamu bayar dua kali. Kirim hasil pembayaran ini ke admin lewat bot.</p>'
+      : '') +
+    '</div>';
+  const exec = $('btn-digital-exec');
+  if (exec && onApproved) exec.addEventListener('click', onApproved);
+}
+
+async function startDigitalOrder(pkg) {
+  const btn = $('btn-digital');
+  setBusy(btn, true, 'Membuat order...');
+  try {
+    const order = await api('/api/digital/order', { method: 'POST', body: { code: pkg.code } });
+    const onApproved = () => { stopDigitalPolling(); buyQris(); };
+    renderDigitalOrder(order, onApproved);
+    pollDigitalOrder('/api/digital/order/' + encodeURIComponent(order.orderId), order.status, onApproved);
+  } catch (err) {
+    showAlert(err.message, 'error');
+  } finally {
+    setBusy(btn, false);
+  }
+}
+
+function pollDigitalOrder(url, lastStatus, onApproved) {
+  stopDigitalPolling();
+  let status = lastStatus;
+  digitalTimer = setInterval(async () => {
+    if (!$('digital-area')) { stopDigitalPolling(); return; }
+    try {
+      const order = await api(url);
+      if (order.status !== status) {
+        status = order.status;
+        renderDigitalOrder(order, onApproved);
+        if (status !== 'pending_proof' && status !== 'proof_received') stopDigitalPolling();
+      }
+    } catch { /* jaringan sesaat */ }
+  }, 4000);
 }
 
 function confirmPulsa() {
@@ -1362,20 +1445,53 @@ async function openXlItem(item) {
       + (benefits ? '<ul>' + benefits + '</ul>' : '')
       + '<p class="muted">Pilih cara bayar:</p>'
       + '<div style="display:grid;gap:8px">'
-      + '<button class="btn btn-primary btn-block" type="button" data-xl-buy="BALANCE">Beli Pulsa</button>'
-      + '<button class="btn btn-primary btn-block" type="button" data-xl-buy="QRIS">Beli QRIS</button>'
-      + '<button class="btn btn-ghost btn-block" type="button" data-xl-buy="DANA">Beli DANA</button>'
-      + '<button class="btn btn-ghost btn-block" type="button" data-xl-buy="SHOPEEPAY">Beli ShopeePay</button>'
-      + '<button class="btn btn-ghost btn-block" type="button" data-xl-buy="GOPAY">Beli GoPay</button>'
-      + '<button class="btn btn-ghost btn-block" type="button" data-xl-buy="OVO">Beli OVO</button>'
+      + '<button class="btn btn-primary btn-block" type="button" data-xl-buy="BALANCE">Beli Pulsa ' + esc(formatRp(d.price)) + '</button>'
+      + '<button class="btn btn-primary btn-block" type="button" id="btn-xl-digital">Bayar Digital (Admin) ' + esc(formatRp(d.price + 1500)) + '</button>'
+      + '<p class="muted small">Bayar pulsa harga asli langsung ke XL. Bayar digital: harga paket + biaya digital Rp1.500, bayar ke QRIS admin pakai DANA, GoPay, OVO, ShopeePay, atau bank, kirim bukti, admin setujui, lalu paket dibelikan ke nomor kamu.</p>'
+      + '<div id="digital-area"></div>'
       + '</div>'
       + (d.tnc ? '<details style="margin-top:12px"><summary>Syarat &amp; Ketentuan</summary><pre style="white-space:pre-wrap">' + esc(d.tnc) + '</pre></details>' : ''),
     );
     document.querySelectorAll('[data-xl-buy]').forEach((el) => {
       el.addEventListener('click', () => buyXl(el.dataset.xlBuy));
     });
+    const btnXlDigital = $('btn-xl-digital');
+    if (btnXlDigital) btnXlDigital.addEventListener('click', startXlDigitalOrder);
   } catch (err) {
     showAlert(err.message, 'error');
+  }
+}
+
+
+async function startXlDigitalOrder() {
+  const d = xlState.detail;
+  if (!d) return;
+  const btn = $('btn-xl-digital');
+  setBusy(btn, true, 'Membuat order...');
+  try {
+    const order = await api('/api/xl/digital/order', {
+      method: 'POST',
+      body: { optionCode: d.optionCode, bundle: d.bundle || null, title: d.title },
+    });
+    const onApproved = () => {
+      stopDigitalPolling();
+      const area = $('digital-area');
+      if (area) {
+        area.innerHTML += '<div style="display:grid;gap:8px;margin-top:8px">' +
+          ['QRIS', 'DANA', 'SHOPEEPAY', 'GOPAY', 'OVO'].map((m) =>
+            '<button class="btn btn-ghost btn-block" type="button" data-xl-buy="' + m + '">Buat Pembayaran ' + m + ' untuk Admin</button>').join('') +
+          '</div>';
+        area.querySelectorAll('[data-xl-buy]').forEach((el) => {
+          el.addEventListener('click', () => buyXl(el.dataset.xlBuy));
+        });
+      }
+    };
+    renderDigitalOrder(order, onApproved);
+    pollDigitalOrder('/api/xl/digital/order/' + encodeURIComponent(order.orderId), order.status, onApproved);
+  } catch (err) {
+    showAlert(err.message, 'error');
+  } finally {
+    setBusy(btn, false);
   }
 }
 
@@ -1548,3 +1664,21 @@ document.querySelectorAll('[data-xl-laris]').forEach((el) => {
     }
   });
 });
+
+/* Tanya AI Arkael */
+(function(){
+  const fab=$('ai-fab'),panel=$('ai-panel'),msgs=$('ai-messages'),input=$('ai-input'),send=$('ai-send');
+  if(!fab||!panel) return;
+  fab.addEventListener('click',()=>{panel.classList.toggle('hidden');input.focus();});
+  $('ai-close').addEventListener('click',()=>panel.classList.add('hidden'));
+  function add(text,cls){const p=document.createElement('p');p.className='ai-msg '+cls;p.textContent=text;msgs.appendChild(p);msgs.scrollTop=msgs.scrollHeight;}
+  async function ask(){
+    const q=input.value.trim(); if(!q) return;
+    add(q,'ai-user'); input.value=''; send.disabled=true;
+    try{ const d=await api('/api/ai/chat',{method:'POST',body:{message:q}}); add(d.reply||'AI belum bisa menjawab.','ai-bot'); }
+    catch(e){ add(e.message||'AI sedang tidak bisa dihubungi.','ai-bot'); }
+    send.disabled=false; input.focus();
+  }
+  send.addEventListener('click',ask);
+  input.addEventListener('keydown',(e)=>{if(e.key==='Enter')ask();});
+})();

@@ -19,6 +19,10 @@ function createXlWeb(options = {}) {
     secret,
     file: options.sessionsFile || path.join(__dirname, 'data', 'xl-sessions.enc'),
   });
+  const orders = options.orders || null;
+  const digitalMarkup = Number(options.digitalMarkup) > 0 ? Number(options.digitalMarkup) : 1500;
+  const botUsername = options.botUsername || '@unlimitedpaket_bot';
+  const botUrl = options.botUrl || 'https://t.me/unlimitedpaket_bot';
   const pendingOtp = new Map(); // xlId -> {phone, msisdn, subscriberId, at}
   const buyLocks = new Set();
 
@@ -239,6 +243,40 @@ function createXlWeb(options = {}) {
     );
   }
 
+
+  function digitalKey(body) {
+    if (body.bundle && Array.isArray(body.bundle.items) && body.bundle.items.length) {
+      return 'DIGITAL-XL-BUNDLE-' + body.bundle.items.map((i) => String(i.item_code || '')).join('+');
+    }
+    return 'DIGITAL-XL-' + String(body.optionCode || '');
+  }
+
+  async function digitalBasePrice(auth, body) {
+    const { id, session } = auth;
+    if (body.bundle && Array.isArray(body.bundle.items) && body.bundle.items.length) {
+      const items = [];
+      for (const item of body.bundle.items) {
+        const detail = await xlApi.getPackage(session, sessions, id, item.item_code);
+        items.push({ item_code: detail.package_option.package_option_code, product_type: '',
+          item_price: detail.package_option.price, item_name: detail.package_option.name,
+          tax: 0, token_confirmation: detail.token_confirmation });
+      }
+      return xlApi.resolveAmount(items, body.bundle.overwriteAmount ?? -1, body.bundle.amountIdx ?? -1);
+    }
+    const optionCode = String(body.optionCode || '');
+    if (!optionCode) throw Object.assign(new Error('Paket tidak dipilih.'), { status: 400 });
+    const pkg = await xlApi.getPackage(session, sessions, id, optionCode);
+    return Number(pkg.package_option.price || 0);
+  }
+
+  function digitalView(order) {
+    return { ok: true, orderId: order.id, operator: 'xl', packageName: order.packageName || '',
+      basePrice: order.basePrice || 0, markup: order.markup || digitalMarkup,
+      total: order.total || order.fee || 0, fee: order.fee, status: order.status,
+      qrisImageUrl: '/qris-admin.png', botUsername, botUrl,
+      createdAt: order.createdAt, expiresAt: order.expiresAt };
+  }
+
   async function handle(req, res, pathname, url, helpers) {
     const { sendJson, sendError, readJsonBody } = helpers;
     try {
@@ -322,6 +360,29 @@ function createXlWeb(options = {}) {
         const result = await resolveDetail(auth, String(body.actionType || ''), String(body.actionParam || ''));
         return sendJson(res, 200, { ok: true, ...result });
       }
+
+      if (pathname === '/api/xl/digital/order' && req.method === 'POST') {
+        if (!orders) return sendError(res, 503, 'Order digital belum siap.');
+        const body = await readJsonBody(req);
+        const basePrice = await digitalBasePrice(auth, body);
+        if (!basePrice) return sendError(res, 400, 'Harga paket belum diketahui.');
+        const total = basePrice + digitalMarkup;
+        const key = digitalKey(body);
+        const existing = orders.findActive(session.phone, key);
+        const order = existing || orders.create({ mdn: session.phone, sku: key, fee: total,
+          kind: 'digital', operator: 'xl', packageName: String(body.title || 'Paket XL'),
+          basePrice, markup: digitalMarkup, total });
+        return sendJson(res, 200, digitalView(order));
+      }
+      if (pathname.startsWith('/api/xl/digital/order/') && req.method === 'GET') {
+        if (!orders) return sendError(res, 503, 'Order digital belum siap.');
+        const order = orders.get(decodeURIComponent(pathname.slice('/api/xl/digital/order/'.length)));
+        const norm = (v) => String(v || '').replace(/\D/g, '').replace(/^0/, '62');
+        if (!order || order.kind !== 'digital' || norm(order.mdn) !== norm(session.phone)) {
+          return sendError(res, 404, 'Order tidak ditemukan.');
+        }
+        return sendJson(res, 200, digitalView(order));
+      }
       if (pathname === '/api/xl/buy' && req.method === 'POST') {
         if (buyLocks.has(id)) return sendError(res, 429, 'Pembelian sebelumnya masih diproses.');
         const body = await readJsonBody(req);
@@ -333,6 +394,18 @@ function createXlWeb(options = {}) {
         if ((method === 'DANA' || method === 'OVO')
           && (!walletNumber.startsWith('08') || walletNumber.length < 10 || walletNumber.length > 13)) {
           return sendError(res, 400, 'Nomor e-wallet harus diawali 08 dan 10-13 digit.');
+        }
+        // Bayar digital (QRIS/e-wallet) lewat admin: wajib order digital
+        // disetujui dulu. Pulsa (BALANCE) tetap langsung harga asli.
+        let digitalOrder = null;
+        if (method !== 'BALANCE') {
+          if (!orders) return sendError(res, 503, 'Order digital belum siap.');
+          digitalOrder = orders.findApprovedUnused(session.phone, digitalKey(body));
+          if (!digitalOrder) {
+            return sendError(res, 403,
+              'Bayar digital lewat admin dulu: tekan Bayar Digital (Admin), bayar ke QRIS admin, ' +
+              'kirim bukti ke bot, tunggu persetujuan admin. Setelah disetujui pembayaran paket dibuatkan untuk admin.');
+          }
         }
         buyLocks.add(id);
         try {
@@ -391,6 +464,7 @@ function createXlWeb(options = {}) {
           if (!resBuy || resBuy.status !== 'SUCCESS') {
             return sendError(res, 502, (resBuy && resBuy.message) || 'Pembelian ditolak server XL.');
           }
+          if (digitalOrder) orders.markUsed(digitalOrder.id);
           if (method === 'QRIS') {
             const transactionCode = resBuy.data && resBuy.data.transaction_code;
             if (!transactionCode) return sendError(res, 502, 'Transaksi QRIS dibuat tapi kodenya kosong dari server.');
