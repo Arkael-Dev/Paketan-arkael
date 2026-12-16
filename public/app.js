@@ -1453,3 +1453,11 @@ document.querySelectorAll('[data-xl-kind]').forEach((el) => {
 });
 $('btn-xl-prev').addEventListener('click', () => { xlState.page -= 1; renderXlItems(); });
 $('btn-xl-next').addEventListener('click', () => { xlState.page += 1; renderXlItems(); });
+
+
+document.querySelectorAll('[data-open-xl]').forEach((el) => {
+  el.addEventListener('click', () => {
+    const tab = document.querySelector('.tab[data-tab="xl"]');
+    if (tab) tab.click();
+  });
+});
