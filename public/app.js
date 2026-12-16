@@ -1526,3 +1526,25 @@ document.querySelectorAll('[data-bottom]').forEach((el) => {
     }
   });
 });
+
+
+/* Kartu Paket XL Paling Laris: klik langsung buka detail XL. */
+document.querySelectorAll('[data-xl-laris]').forEach((el) => {
+  el.addEventListener('click', async (event) => {
+    event.preventDefault();
+    setOperator('xl');
+    setTimeout(() => xlWindow.scrollIntoView({ behavior: 'smooth' }), 50);
+    const idx = Number(el.dataset.xlLaris);
+    try {
+      const data = await api('/api/xl/menu?kind=hot');
+      const items = data.items || [];
+      /* Urutan beranda: 6 bundle dulu, lalu 3 HOT single.
+         Urutan menu HOT: 3 single dulu, lalu 6 bundle. */
+      const mapped = idx < 6 ? items[3 + idx] : items[idx - 6];
+      if (!mapped) throw new Error('Paket XL tidak ditemukan.');
+      await openXlItem(mapped);
+    } catch (err) {
+      showAlert(err.message || 'Login XL dulu untuk lihat detail paket.', 'error');
+    }
+  });
+});
