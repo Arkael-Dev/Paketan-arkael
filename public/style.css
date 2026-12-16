@@ -1470,3 +1470,10 @@ body{padding-bottom:96px}
 @keyframes tembak-pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.12)}}
 @keyframes tembak-phone{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
 @media(max-width:640px){.tembak-label{display:none}}
+
+.tembak-beam{position:relative}
+.tembak-dot{position:absolute;top:50%;width:12px;height:12px;margin-top:-6px;border-radius:50%;background:#fff;box-shadow:0 0 0 3px rgba(0,87,184,.25);animation:tembak-fly 1.4s ease-in-out infinite}
+.dot-sf{left:0;background:#e31837}
+.dot-xl{right:0;background:#0057b8;animation-name:tembak-fly-rev;animation-delay:.7s}
+@keyframes tembak-fly{0%{left:0;opacity:0}15%{opacity:1}85%{opacity:1}100%{left:calc(100% - 12px);opacity:0}}
+@keyframes tembak-fly-rev{0%{right:0;opacity:0}15%{opacity:1}85%{opacity:1}100%{right:calc(100% - 12px);opacity:0}}
