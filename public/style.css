@@ -1513,3 +1513,8 @@ html[data-theme="dark"] .chip.active,html[data-theme="dark"] .tab.active{backgro
 html[data-theme="dark"] .jla-eyebrow{color:#7dd3fc}
 html[data-theme="dark"] a{color:#7dd3fc}
 html[data-theme="dark"] .btn-outline,html[data-theme="dark"] .btn-ghost{color:#dbeafe;border-color:#1d3d66}
+
+.icon-mysf{background:linear-gradient(145deg,#ff2e7e,#e6005c);color:#fff;flex-direction:column;line-height:.85;border-radius:50%!important}
+.icon-mysf small{font-size:.5rem;font-weight:700;align-self:flex-start;margin-left:7px}
+.icon-mysf b{font-size:1.05rem;font-weight:900;letter-spacing:-.04em}
+.icon-myxl{background:#fff;border-radius:50%!important}
