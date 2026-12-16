@@ -1636,3 +1636,9 @@ html[data-theme="dark"] .hero-people figcaption span{color:#c3d7f2}
   .hero-title{font-size:1.55rem}
 }
 @media(max-width:760px){.bottom-nav{bottom:calc(18px + env(safe-area-inset-bottom))}body{padding-bottom:calc(104px + env(safe-area-inset-bottom))}}
+.bottom-nav{background:rgba(255,255,255,.96);border:1px solid #dbe7f5;box-shadow:0 10px 28px rgba(10,37,64,.16)}
+.bottom-nav button{color:#526b87}
+.bottom-nav button.active{background:#e8f1ff;color:#0057ff}
+html[data-theme="dark"] .bottom-nav{background:rgba(12,35,66,.96);border-color:#1d3d66}
+html[data-theme="dark"] .bottom-nav button{color:#c3d7f2}
+@media(max-width:760px){.bottom-nav .nav-logo{width:30px;height:30px}.bottom-nav button{font-size:.7rem;padding:4px 2px}}
