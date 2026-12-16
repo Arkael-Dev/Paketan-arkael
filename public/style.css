@@ -1442,3 +1442,5 @@ html[data-theme="dark"] .alert.error{color:#fca5a5;border-color:rgba(248,113,113
 html[data-theme="dark"] .alert.success{color:#6ee7b7;border-color:rgba(52,211,153,.45)}
 html[data-theme="dark"] .skeleton-card{background:var(--card)}
 html[data-theme="dark"] .sk-line{background:linear-gradient(100deg,#0e2a4f 40%,#12325c 50%,#0e2a4f 60%);background-size:220% 100%}
+
+html[data-theme="light"] .tab.active{background:var(--jla-blue);color:#fff;border-color:var(--jla-blue)}
