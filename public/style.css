@@ -1456,3 +1456,4 @@ body{padding-bottom:96px}
 .nav-smartfren{background:#e31837;font-style:italic}
 .nav-xl{background:#0057b8;letter-spacing:.02em}
 .nav-help{background:#0f766e;font-size:1rem}
+@media(min-width:761px){.bottom-nav{display:none}body{padding-bottom:0}}
