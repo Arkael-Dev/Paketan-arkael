@@ -1500,3 +1500,16 @@ a.card h3,a.card p{text-decoration:none!important}
 .bottom-nav .nav-logo{width:36px;height:36px;border-radius:11px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.18),0 4px 10px rgba(0,0,0,.22)}
 .bottom-nav .nav-brand{width:36px;padding:5px;background:#fff}
 .bottom-nav button{gap:4px}
+html[data-theme="dark"] body{background:#071426;color:#eef5ff}
+html[data-theme="dark"] .catalog,html[data-theme="dark"] .cara-beli{background:transparent}
+html[data-theme="dark"] .card,html[data-theme="dark"] .marquee-card{background:#0c2342;border-color:#1d3d66;color:#eef5ff;box-shadow:none}
+html[data-theme="dark"] .card h3,html[data-theme="dark"] .catalog h2,html[data-theme="dark"] .marquee-card{color:#fff}
+html[data-theme="dark"] .muted,html[data-theme="dark"] .card .muted,html[data-theme="dark"] .hero-subtitle,html[data-theme="dark"] .hero-info{color:#c3d7f2}
+html[data-theme="dark"] .marquee-card small{color:#7dd3fc}
+html[data-theme="dark"] .marquee-brand,html[data-theme="dark"] .bottom-nav .nav-brand{background:#fff}
+html[data-theme="dark"] .bottom-nav{background:rgba(7,20,38,.94);border:1px solid #1d3d66}
+html[data-theme="dark"] .chip,html[data-theme="dark"] .tab{background:#0c2342;border-color:#1d3d66;color:#dbeafe}
+html[data-theme="dark"] .chip.active,html[data-theme="dark"] .tab.active{background:var(--jla-blue);color:#fff;border-color:var(--jla-blue)}
+html[data-theme="dark"] .jla-eyebrow{color:#7dd3fc}
+html[data-theme="dark"] a{color:#7dd3fc}
+html[data-theme="dark"] .btn-outline,html[data-theme="dark"] .btn-ghost{color:#dbeafe;border-color:#1d3d66}
