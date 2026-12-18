@@ -455,6 +455,60 @@ function createServer(options = {}) {
     };
   }
 
+  /**
+   * Halaman perantara Buka di mySF untuk tombol bot Telegram.
+   * Deeplink mysf.id adalah App Link Android: server mysf.id membalas
+   * 404 untuk jalur web-nya, jadi tombol URL Telegram (browser bawaan
+   * Telegram) kena 404, sedangkan klik anchor dari web ini memicu App
+   * Link ke aplikasi mySF. Halaman ini menyajikan anchor yang sama
+   * persis seperti detail paket web.
+   * KHUSUS ADMIN: tamu/user biasa tidak menerima deeplink sama sekali
+   * (bisa bypass biaya admin), hanya pesan login/penolakan.
+   */
+  async function handleMysfPage(req, res, code) {
+    const page = (status, title, inner) => {
+      const body =
+        '<!DOCTYPE html><html lang="id"><head><meta charset="utf-8">' +
+        '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+        '<title>' + title + ' — Arkael Paket</title></head>' +
+        '<body style="font-family:system-ui,sans-serif;margin:0;padding:24px;text-align:center">' +
+        inner +
+        '</body></html>';
+      res.writeHead(status, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': Buffer.byteLength(body),
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'no-referrer',
+        'X-Robots-Tag': 'noindex, nofollow',
+      });
+      res.end(req.method === 'HEAD' ? undefined : body);
+    };
+    const auth = await requireAuth(req).catch(() => null);
+    if (!auth) {
+      return page(401, 'Masuk dulu',
+        '<p>Masuk dulu sebagai admin di Arkael Paket, lalu tekan tombol Buka di mySF dari bot lagi.</p>' +
+        '<p><a href="/">Buka Arkael Paket</a></p>');
+    }
+    if (!auth.isAdmin) {
+      return page(403, 'Khusus admin', '<p>Halaman ini khusus admin.</p>');
+    }
+    const sku = effectiveByCode(code);
+    const isUnlimited = Boolean(sku) && (
+      /unlimited/i.test(String(sku.name || '')) ||
+      String(sku.subcategory || '').toLowerCase() === 'unlimited'
+    );
+    if (!isUnlimited) {
+      return page(404, 'Paket tidak ditemukan', '<p>Paket tidak ditemukan.</p>');
+    }
+    const deeplink = 'https://mysf.id/buy:internet:volume:' + encodeURIComponent(sku.code);
+    return page(200, 'Buka di mySF',
+      '<p>Tekan tombol di bawah untuk membuka detail paket ini di aplikasi mySF.</p>' +
+      '<p><a href="' + deeplink + '" target="_blank" rel="noopener" ' +
+      'style="display:inline-block;padding:14px 28px;border-radius:999px;background:#6d28d9;color:#fff;text-decoration:none;font-weight:700">Buka di mySF</a></p>');
+  }
+
   async function accountOf(auth) {
     return smartfren.getAccount(auth.session.sessionId, auth.session.mdn);
   }
@@ -1210,6 +1264,9 @@ function createServer(options = {}) {
         return await xlWeb.handle(req, res, pathname, url, {
           sendJson, sendError, readJsonBody, parseCookies, isHttps,
         });
+      }
+      if (pathname.startsWith('/mysf/') && (req.method === 'GET' || req.method === 'HEAD')) {
+        return await handleMysfPage(req, res, decodeURIComponent(pathname.slice('/mysf/'.length)));
       }
       if (pathname === '/api/health' && req.method === 'GET') {
         return sendJson(res, 200, { ok: true, service: 'arkael-paket' });

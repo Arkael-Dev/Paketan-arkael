@@ -694,3 +694,24 @@ test('Tanya AI: belum aktif tanpa key, aktif dengan mock Arkael AI', async (t) =
   assert.equal(seen.body.model, 'arkael-ai');
   assert.match(seen.body.messages[0].content, /TIDAK boleh menyetujui pembayaran/);
 });
+
+test('halaman /mysf khusus admin: tamu dan user biasa tidak menerima deeplink', async (t) => {
+  const base = await startServer(t);
+  const path = '/mysf/' + ADMIN_SKU;
+
+  const guest = await fetch(base + path);
+  assert.equal(guest.status, 401);
+  assert.ok(!(await guest.text()).includes('mysf.id'));
+
+  const user = await login(base, USER_MDN);
+  const userRes = await fetch(base + path, { headers: { Cookie: user.cookie } });
+  assert.equal(userRes.status, 403);
+  assert.ok(!(await userRes.text()).includes('mysf.id'));
+
+  const admin = await login(base, ADMIN_MDN);
+  const adminRes = await fetch(base + path, { headers: { Cookie: admin.cookie } });
+  assert.equal(adminRes.status, 200);
+  const html = await adminRes.text();
+  assert.ok(html.includes('https://mysf.id/buy:internet:volume:' + ADMIN_SKU));
+  assert.match(html, /Buka di mySF/);
+});
